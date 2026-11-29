@@ -296,6 +296,10 @@ export class MediaPool implements MediaResolver {
     return this.elementAudio.has(mediaId);
   }
 
+  /** Paused scrubbing must be frame-accurate; 0.06 s skipped every other
+   *  frame at 30 fps and several frames at 60 fps. */
+  private static readonly SEEK_EPS = 0.012;
+
   frame(mediaId: string, sourceTime: number, useKey?: string): CanvasImageSource | null {
     const img = this.images.get(mediaId);
     if (img) return img;
@@ -306,7 +310,7 @@ export class MediaPool implements MediaResolver {
       // loads — show the last decoded frame of that same source instead.
       return this.lastFrames.get(mediaId) ?? null;
     }
-    if (Math.abs(v.el.currentTime - sourceTime) > 0.06 && v.seekingTo === null && v.el.paused) {
+    if (Math.abs(v.el.currentTime - sourceTime) > MediaPool.SEEK_EPS && v.seekingTo === null && v.el.paused) {
       this.seekEntry(v, sourceTime);
     }
     return v.el;
@@ -314,7 +318,7 @@ export class MediaPool implements MediaResolver {
 
   hint(mediaId: string, sourceTime: number, useKey?: string) {
     const v = this.entryFor(mediaId, useKey);
-    if (v && v.el.paused && Math.abs(v.el.currentTime - sourceTime) > 0.06) this.seekEntry(v, sourceTime);
+    if (v && v.el.paused && Math.abs(v.el.currentTime - sourceTime) > MediaPool.SEEK_EPS) this.seekEntry(v, sourceTime);
   }
 
   seek(mediaId: string, t: number) {
@@ -352,6 +356,13 @@ export class MediaPool implements MediaResolver {
     const usedMedia = new Set([...wanted.values()].map((w) => w.mediaId));
     for (const [id, v] of this.videos) {
       if (!usedMedia.has(id) && !v.el.paused) v.el.pause();
+    }
+    // Clips are drawn from per-clip clones, not the primary element. Pause
+    // clones whose clip is no longer active — otherwise the outgoing clip's
+    // audio keeps playing past its timeline boundary.
+    const wantedVideoKeys = new Set(wanted.keys());
+    for (const [key, v] of this.useVideos) {
+      if (!wantedVideoKeys.has(key) && !v.el.paused) v.el.pause();
     }
     for (const [key, w] of wanted) {
       const sep = key.indexOf('|');

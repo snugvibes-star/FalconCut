@@ -245,13 +245,13 @@ function drawMediaLayer(p: Project, clip: Clip, t: number, ctx: Ctx2D, resolver:
   }
 }
 
-function prevClipOnTrack(p: Project, clip: Clip): Clip | undefined {
+export function prevClipOnTrack(p: Project, clip: Clip): Clip | undefined {
   return p.clips
     .filter((c) => c.trackId === clip.trackId && c.kind === 'media' && c.id !== clip.id && c.start + c.duration <= clip.start + 0.06 && c.start + c.duration > clip.start - 0.5)
     .sort((a, b) => b.start + b.duration - (a.start + a.duration))[0];
 }
 
-function nextClipOnTrack(p: Project, clip: Clip): Clip | undefined {
+export function nextClipOnTrack(p: Project, clip: Clip): Clip | undefined {
   return p.clips
     .filter((c) => c.trackId === clip.trackId && c.kind === 'media' && c.id !== clip.id
       && c.start >= clip.start + clip.duration - 0.06 && c.start < clip.start + clip.duration + 0.5)

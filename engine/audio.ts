@@ -122,8 +122,11 @@ export function buildAudioGraph(
     }
     const playDur = Math.min((to - from) * effSpeed, buffer.duration - bufferOffset);
     if (playDur <= 0.01) continue;
-    const when = opts.when + (from - startAt);
     const rate = Math.max(0.1, Math.min(8, opts.previewRate ?? 1));
+    // The playhead clock advances timeline seconds / rate, so clip scheduling
+    // must use the same mapping. Adding raw timeline seconds left a gap at
+    // every cut whenever previewRate != 1.
+    const when = opts.when + (from - startAt) / rate;
 
     const src = ctx.createBufferSource();
     src.buffer = playBuffer;

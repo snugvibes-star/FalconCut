@@ -4,7 +4,7 @@
  * retry, and merging of all recognized words back onto the video timeline.
  */
 import type { TranscriptWord } from '../engine/types';
-import { wordsFromAsr, type TranscriptProgress, type WhisperModel } from './transcript';
+import { wordsFromAsr, mergeTranscriptWords, type TranscriptProgress, type WhisperModel } from './transcript';
 
 export type ChunkStatus = 'waiting' | 'processing' | 'done' | 'failed';
 export interface ChunkState {
@@ -222,21 +222,20 @@ export class TranscriptionJob {
   }
 
   private merge(): JobResult {
-    let acceptedUntil = -Infinity;
     const words: TranscriptWord[] = [];
     let estimated = false;
     let language: string | undefined;
-    for (const chunk of [...this.chunks].sort((a, b) => a.start - b.start)) {
+    const sorted = [...this.chunks].sort((a, b) => a.start - b.start);
+    const inputs = sorted.flatMap((chunk, i) => {
       const r = this.results.get(chunk.index);
-      if (!r) continue;
+      if (!r) return [];
       estimated = estimated || r.estimated;
       language = language || r.language;
-      for (const w of r.words) {
-        if (w.start < acceptedUntil - 0.12) continue; // overlap duplicate
-        words.push(w);
-        if (w.end > acceptedUntil) acceptedUntil = w.end;
-      }
-    }
+      // Words are already absolute; pass offset 0 and the window length so
+      // the shared merge can identify truncated edge fragments.
+      return [{ words: r.words, offset: 0, windowSec: chunk.end - chunk.start, last: i === sorted.length - 1 }];
+    });
+    words.push(...mergeTranscriptWords(inputs));
     words.sort((a, b) => a.start - b.start || a.end - b.end);
     return {
       words,

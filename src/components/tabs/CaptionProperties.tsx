@@ -1,6 +1,8 @@
 /** Advanced caption properties shared by presets, manual and AI captions. */
 import { defaultTextStyle, type TextStyle } from '../../../engine';
-import { DragSlider, Section, Hint } from './shared';
+import { useStore } from '../../state/store';
+import { CAPTION_SPEED_MAX, CAPTION_SPEED_MIN, captionSpeedOf, retimeCaption } from '../../../tools/captionTools';
+import { DragSlider, Section, Hint, commit } from './shared';
 
 const DefaultTextStyle = defaultTextStyle();
 
@@ -19,9 +21,27 @@ export function CaptionProperties({ style, onPatch, onPatchHighlight }: Props) {
   const blur = style.blur ?? DefaultTextStyle.blur;
   const motion = style.motion ?? DefaultTextStyle.motion;
 
+  // The advanced panel targets the selected caption, or every caption when
+  // nothing is selected — exactly the same target rule as the host Caption
+  // Studio tab. Speed is clip timing, not a style field, so commit real words
+  // + duration actions here (one undo step per drag).
+  const project = useStore((s) => s.project);
+  const selection = useStore((s) => s.selection);
+  const captions = project.clips.filter((c) => c.kind === 'text' && c.text?.role === 'caption');
+  const selected = captions.find((c) => selection.includes(c.id));
+  const targets = selected ? [selected] : captions;
+  const speed = captionSpeedOf(targets[0]);
+  const changeSpeed = (next: number) => {
+    if (!targets.length) return;
+    const actions = targets.flatMap((c) => retimeCaption(c, captionSpeedOf(c) / next, next));
+    if (actions.length) commit(actions, `Caption speed ${next.toFixed(2)}×`, `${targets.map((c) => c.id).join(',')}:capspeed`);
+  };
+
   return (
     <>
       <Section title="Typography & font">
+        <DragSlider label="Font size" value={style.fontSize} min={0.02} max={0.14} step={0.001}
+          fmt={(v) => `${(v * 100).toFixed(1)}%`} onCommit={(v) => onPatch({ fontSize: v }, 'Caption font size')} />
         <label className="block">
           <span className="label">Font family</span>
           <select className="field py-1 text-xs" value={style.fontFamily} onChange={(e) => onPatch({ fontFamily: e.target.value }, 'Caption font family')}>
@@ -46,6 +66,12 @@ export function CaptionProperties({ style, onPatch, onPatchHighlight }: Props) {
             ))}
           </div>
         </div>
+      </Section>
+
+      <Section title="Timing & speed">
+        <DragSlider label="Caption speed" value={speed} min={CAPTION_SPEED_MIN} max={CAPTION_SPEED_MAX} step={0.05}
+          fmt={(v) => `${v.toFixed(2)}×`} onCommit={changeSpeed} disabled={!targets.length} />
+        <Hint>Scales every word start/end and the clip duration around the clip start — 2× shows words twice as fast. Preview and export use the same retimed clip; one drag is one undo step.</Hint>
       </Section>
 
       <Section title="Appearance & effects">
@@ -108,7 +134,7 @@ export function CaptionProperties({ style, onPatch, onPatchHighlight }: Props) {
           onCommit={(v) => onPatch({ motion: { ...motion, duration: v } }, 'Motion duration')} />
         <DragSlider label="Motion delay" value={motion.delay ?? 0} min={0} max={3} step={0.05} fmt={(v) => `${v.toFixed(2)}s`}
           onCommit={(v) => onPatch({ motion: { ...motion, delay: v } }, 'Motion delay')} />
-        <DragSlider label="Speed" value={motion.speed ?? 1} min={0.1} max={4} step={0.05} fmt={(v) => `${v.toFixed(2)}×`}
+        <DragSlider label="Animation speed" value={motion.speed ?? 1} min={0.1} max={4} step={0.05} fmt={(v) => `${v.toFixed(2)}×`}
           onCommit={(v) => onPatch({ motion: { ...motion, speed: v } }, 'Motion speed')} />
         <div>
           <span className="label">Easing</span>

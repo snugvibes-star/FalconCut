@@ -76,9 +76,12 @@ function rectFor(project: Project, clip: Clip, t: number, pool: MediaPool, measu
     const sw = size?.width || asset.width || W, sh = size?.height || asset.height || H;
     const cw = sw * (1 - tr.cropL - tr.cropR), ch = sh * (1 - tr.cropT - tr.cropB);
     if (cw <= 2 || ch <= 2) return null;
-    let s: number;
-    if (clip.fit === 'fill') s = Math.max(W / cw, H / ch);
-    else s = clip.fit === 'contain' ? Math.min(W / cw, H / ch) : Math.max(W / cw, H / ch);
+    if (clip.fit === 'fill') {
+      // render.ts uses independent X/Y scales for fill, so the painted box is
+      // exactly W×H; a uniform scale would make the hit box far larger.
+      return { clip, kind: 'media', cx: W / 2 + tr.x, cy: H / 2 + tr.y, hw: (W * tr.scale) / 2, hh: (H * tr.scale) / 2, rot: (tr.rotation * Math.PI) / 180 };
+    }
+    const s = clip.fit === 'contain' ? Math.min(W / cw, H / ch) : Math.max(W / cw, H / ch);
     return { clip, kind: 'media', cx: W / 2 + tr.x, cy: H / 2 + tr.y, hw: (cw * s * tr.scale) / 2, hh: (ch * s * tr.scale) / 2, rot: (tr.rotation * Math.PI) / 180 };
   }
   return null;

@@ -583,7 +583,14 @@ export function Timeline() {
       for (const id of d.group) {
         if (id === d.clipId) continue;
         const c = s.project.clips.find((x) => x.id === id);
-        if (c && Math.abs(dt) > 0.001) actions.push({ type: 'move_clip', clipId: id, start: Math.max(0, c.start + dt) });
+        if (!c || Math.abs(dt) <= 0.001) continue;
+        // Clamp each linked member on ITS OWN track, otherwise a group drag
+        // can shove one member into a neighbour while the grabbed clip is
+        // cleanly placed in a free gap.
+        const memberStart = ui.editMode === 'snap'
+          ? resolveFreeStart(s.project.clips, c.trackId, c.start + dt, c.duration, c.id)
+          : Math.max(0, c.start + dt);
+        actions.push({ type: 'move_clip', clipId: id, start: memberStart });
       }
       const moved = Math.abs(start - d.origStart) > 0.001 || cur.curTrack !== d.trackId;
       if (moved || actions.length > 1) s.commit(actions, actions.length > 1 ? 'Move clips' : 'Move clip');
@@ -609,7 +616,22 @@ export function Timeline() {
         // Let the engine derive the new inPoint: it handles speed ramps and
         // reversed clips correctly, while this gesture's inPoint guess does not.
         void inPoint;
-        s.commit([{ type: 'trim_clip', clipId: d.clipId, start, duration }], 'Trim clip');
+        const trimActions: Action[] = [{ type: 'trim_clip', clipId: d.clipId, start, duration }];
+        // Linked clips must stay the same length, or a video/audio pair drifts
+        // apart after trimming one side.
+        const startDelta = start - d.origStart;
+        const durDelta = duration - d.origDuration;
+        for (const id of d.group) {
+          if (id === d.clipId) continue;
+          const c = s.project.clips.find((x) => x.id === id);
+          if (!c) continue;
+          trimActions.push({
+            type: 'trim_clip', clipId: id,
+            start: Math.max(0, c.start + startDelta),
+            duration: Math.max(0.1, c.duration + durDelta),
+          });
+        }
+        s.commit(trimActions, trimActions.length > 1 ? 'Trim linked clips' : 'Trim clip');
       }
     }
   };

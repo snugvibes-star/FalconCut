@@ -5,6 +5,7 @@ import { useUI } from '../state/ui';
 import { MaskPolygonEditor, type MaskPoint } from './MaskPolygonEditor';
 import { TrackPointEditor } from './TrackPointEditor';
 import { resolvedTransform, clipVolumeAt, getMedia, audioStreamLabel, canDecodeAlternateAudio, COLOR_PRESETS, BLEND_MODES, TRANSITION_TYPES, speedPointsOf, avgSpeed, parseCube, sourceTimeOf, type Clip, type Effect, type EffectType, type Easing, type Transform, type Transition, type Aspect, type Action, type BlendMode, type SpeedPoint, type TrackSeed, ASPECT_SIZES } from '../../engine';
+import { captionSpeedOf, retimeCaption, CAPTION_SPEED_MIN, CAPTION_SPEED_MAX } from '../../tools/captionTools';
 
 const EASINGS: Easing[] = ['linear', 'easeIn', 'easeOut', 'easeInOut', 'easeOutBack', 'easeOutExpo'];
 
@@ -605,6 +606,10 @@ export function Inspector() {
             </select>
           </div>
           <Slider label="Font size" value={clip.text.style.fontSize} min={0.02} max={0.14} step={0.002} fmt={(v) => `${Math.round(v * 100)}%`} onChange={(v) => set([{ type: 'set_text_style', clipId: id, patch: { fontSize: v } }], 'Font size', `${id}:fs`)} />
+          <Slider label="Caption speed" value={captionSpeedOf(clip)} min={CAPTION_SPEED_MIN} max={CAPTION_SPEED_MAX} step={0.05}
+            fmt={(v) => `${v.toFixed(2)}×`}
+            onChange={(v) => set(retimeCaption(clip, captionSpeedOf(clip) / v, v), 'Caption speed', `${id}:capspeed`)} />
+          <p className="text-[10px] leading-snug text-paper-faint">Caption speed retimes the words and the clip itself in one undo step (0.25× slower … 4× faster). It is different from media clip speed and from animation speed.</p>
           <div className="grid grid-cols-3 gap-2">
             <div><span className="label">Color</span><input type="color" value={clip.text.style.color} onChange={(e) => set([{ type: 'set_text_style', clipId: id, patch: { color: e.target.value } }], 'Text color', `${id}:color`)} /></div>
             <div><span className="label">Highlight</span><input type="color" value={clip.text.style.highlightColor} onChange={(e) => set([{ type: 'set_text_style', clipId: id, patch: { highlightColor: e.target.value } }], 'Highlight', `${id}:hl`)} /></div>
@@ -791,8 +796,16 @@ export function Inspector() {
           </>
         );
       })()}
-      {tab === 'speed' && clip.kind !== 'media' && (
-        <div className="p-3 text-[11px] text-paper-faint">Speed is not adjustable on text clips.</div>
+      {tab === 'speed' && isText && clip.text && (
+        <Section title="Caption speed">
+          <Slider label="Caption speed" value={captionSpeedOf(clip)} min={CAPTION_SPEED_MIN} max={CAPTION_SPEED_MAX} step={0.05}
+            fmt={(v) => `${v.toFixed(2)}×`}
+            onChange={(v) => set(retimeCaption(clip, captionSpeedOf(clip) / v, v), 'Caption speed', `${id}:capspeed`)} />
+          <p className="text-[10px] leading-snug text-paper-faint">Text clips are retimed by scaling their word timings and duration around the clip start, not by media playback speed. The same control is in the Text tab and Caption Studio.</p>
+        </Section>
+      )}
+      {tab === 'speed' && !isText && clip.kind !== 'media' && (
+        <div className="p-3 text-[11px] text-paper-faint">Speed is not adjustable on this clip kind.</div>
       )}
 
       {tab === 'mask' && (() => {

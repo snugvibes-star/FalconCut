@@ -8,7 +8,7 @@
  * round out the caption workflow.
  */
 import type { Action } from '../engine/actions';
-import type { CaptionStyleId, CaptionWord, MediaAnalysis, TextStyle } from '../engine/types';
+import type { CaptionStyleId, CaptionWord, Clip, MediaAnalysis, Project, TextStyle } from '../engine/types';
 import { defaultTextStyle, projectDuration } from '../engine/types';
 import { buildCues, markKeywords, parseSRT } from '../engine/captions';
 import type { ToolContext, ToolResult } from './cutTools';
@@ -28,6 +28,93 @@ const DENSITY: Record<CaptionDensity, DensityPreset> = {
   // Documentary / interview: longer, calmer cues.
   relaxed: { chars: 44, lines: 2, maxCueSec: 9, cps: 15 },
 };
+
+/* ── Caption timing scale ─────────────────────────────────────────────────────
+ * A caption clip has no media speed (`set_speed` is media-only), so its speed
+ * is a retiming of the clip itself: scale every word timestamp and the clip
+ * duration around the clip START. The current scale is persisted on the text
+ * style so the slider shows the real value after a reload. The renderer never
+ * reads this field — it only reads the scaled words + duration, so preview and
+ * export stay in sync.
+ */
+
+export const CAPTION_SPEED_MIN = 0.25;
+export const CAPTION_SPEED_MAX = 4;
+
+export type TimedTextStyle = TextStyle & { captionSpeed?: number };
+
+const round = (n: number) => Math.round(n * 1e4) / 1e4;
+
+/** Current timing scale of a caption clip (1 = original timing). */
+export function captionSpeedOf(clip?: Clip): number {
+  const raw = (clip?.text?.style as TimedTextStyle | undefined)?.captionSpeed;
+  if (!Number.isFinite(raw) || (raw as number) <= 0) return 1;
+  return Math.max(CAPTION_SPEED_MIN, Math.min(CAPTION_SPEED_MAX, raw as number));
+}
+
+/**
+ * Build ONE undo step that retimes a text/caption clip to `target` speed
+ * (or by a timing `factor` when target is omitted). `factor` is the multiplier
+ * applied to word times and duration, so 2× speed means a 0.5 time factor.
+ * Word times and duration are scaled around clip.start; keyframes and fades
+ * follow so animations stay aligned too.
+ */
+export function retimeCaption(clip: Clip, factor: number, target?: number): Action[] {
+  if (!clip.text) return [];
+  const from = captionSpeedOf(clip);
+  const to = Math.max(CAPTION_SPEED_MIN, Math.min(CAPTION_SPEED_MAX,
+    target ?? from / (Number.isFinite(factor) && factor > 0 ? factor : 1)));
+  // Higher speed → shorter on-screen time.
+  const scale = from / to;
+  if (!Number.isFinite(scale) || Math.abs(scale - 1) < 1e-6) return [];
+  const actions: Action[] = [];
+  if (clip.text.words?.length) {
+    actions.push({
+      type: 'set_text', clipId: clip.id,
+      words: clip.text.words.map((w) => ({ ...w, start: round(w.start * scale), end: round(w.end * scale) })),
+    });
+  }
+  // Scale keyframes BEFORE trim_clip: trim_clip drops keyframes past the new
+  // duration, so doing it the other way round would lose the tail ones.
+  for (const k of clip.keyframes) {
+    actions.push({ type: 'update_keyframe', clipId: clip.id, keyframeId: k.id, time: round(k.time * scale) });
+  }
+  if (clip.fades.in || clip.fades.out) {
+    actions.push({ type: 'set_fades', clipId: clip.id, fadeIn: round(clip.fades.in * scale), fadeOut: round(clip.fades.out * scale) });
+  }
+  actions.push({ type: 'trim_clip', clipId: clip.id, duration: round(Math.max(0.05, clip.duration * scale)) });
+  actions.push({
+    type: 'set_text_style', clipId: clip.id,
+    patch: { captionSpeed: round(to) } as unknown as Partial<TextStyle>,
+  });
+  return actions;
+}
+
+/**
+ * Map source-relative ASR word times onto a cue's local timeline times using
+ * the same sourceToTimeline mapping as the rest of the tools. The clip's own
+ * rate is the fallback when the shared lookup cannot find the source (e.g. two
+ * clips of the same media at different speeds), which keeps word timing exact
+ * for speed-changed clips.
+ */
+export function captionWordTimes(
+  p: Project, clip: Clip, cueStart: number, cueEnd: number,
+  words: CaptionWord[], tlStart: number, tlEnd: number,
+): CaptionWord[] {
+  const map = (srcT: number, fallback: number) => {
+    const shared = sourceToTimeline(p, clip.mediaId!, srcT);
+    if (shared != null) return shared;
+    if (srcT >= clip.inPoint - 1e-6 && srcT <= clip.inPoint + clip.duration * clip.speed + 1e-6) {
+      return clip.start + (srcT - clip.inPoint) / clip.speed;
+    }
+    return fallback;
+  };
+  return words.map((w) => ({
+    ...w,
+    start: Math.max(0, map(cueStart + w.start, tlStart) - tlStart),
+    end: Math.max(0.05, map(cueStart + w.end, tlEnd) - tlStart),
+  }));
+}
 
 /** Width cap per aspect so two lines always fit the frame at the chosen size. */
 function aspectCharCap(aspect: string): number {
@@ -113,13 +200,7 @@ export function addCaptions(ctx: ToolContext, params: AddCaptionsParams = {}): T
       const tlStart = sourceToTimeline(p, clip.mediaId!, cue.start);
       const tlEnd = sourceToTimeline(p, clip.mediaId!, cue.end);
       if (tlStart == null || tlEnd == null || tlEnd - tlStart < 0.15) continue;
-      let words: CaptionWord[] = cue.words.map((w) => ({
-        w: w.w,
-        start: Math.max(0, (sourceToTimeline(p, clip.mediaId!, cue.start + w.start) ?? tlStart) - tlStart),
-        end: Math.max(0.05, (sourceToTimeline(p, clip.mediaId!, cue.start + w.end) ?? tlEnd) - tlStart),
-        filler: w.filler,
-        timingEstimated: w.timingEstimated,
-      }));
+      let words: CaptionWord[] = captionWordTimes(p, clip, cue.start, cue.end, cue.words, tlStart, tlEnd);
       if (highlight) words = markKeywords(words);
       actions.push({
         type: 'add_text', trackId, start: tlStart, duration: tlEnd - tlStart,

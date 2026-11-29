@@ -18,13 +18,24 @@ try {
 let asr: any = null;
 let currentModel = '';
 
+const SAMPLE_RATE = 16000;
 const post = (msg: any) => (self as unknown as Worker).postMessage(msg);
 
-async function runChunk(audio: Float32Array, id: string): Promise<{ out: any; estimated: boolean; mode: 'word' | 'chunk' | 'text' }> {
+interface ChunkResult {
+  out: any;
+  estimated: boolean;
+  mode: 'word' | 'chunk' | 'text';
+  /** Window length in seconds — the client uses it to tell a word truncated
+   * by the window edge from a real last word (and dedupe the overlap). */
+  windowSec: number;
+}
+
+async function runChunk(audio: Float32Array, id: string): Promise<ChunkResult> {
   if (!asr) throw new Error('Model not loaded');
+  const windowSec = audio.length / SAMPLE_RATE;
   try {
     const out = await asr(audio, { return_timestamps: 'word' });
-    return { out, estimated: false, mode: 'word' };
+    return { out, estimated: false, mode: 'word', windowSec };
   } catch (wordErr: any) {
     const message = String(wordErr?.message ?? wordErr);
     if (!/cross.?attention|output_attentions|timestamp/i.test(message)) throw wordErr;
@@ -33,14 +44,14 @@ async function runChunk(audio: Float32Array, id: string): Promise<{ out: any; es
       // these even when word alignment is unavailable.
       const out = await asr(audio, { return_timestamps: true });
       post({ type: 'progress', id, file: 'timing', pct: 0.6, note: 'Word timestamps unavailable — using segment timing' });
-      return { out, estimated: true, mode: 'chunk' };
+      return { out, estimated: true, mode: 'chunk', windowSec };
     } catch {
       // Final fallback: this checkpoint has no usable timestamp head at all.
       // Return the recognized text; the client distributes timing and labels
       // every word as estimated so it can be corrected manually.
       post({ type: 'progress', id, file: 'timing', pct: 0.7, note: 'Model has no timestamp head — estimating word timing from text' });
       const out = await asr(audio);
-      return { out, estimated: true, mode: 'text' };
+      return { out, estimated: true, mode: 'text', windowSec };
     }
   }
 }
@@ -66,12 +77,12 @@ self.onmessage = async (e: MessageEvent) => {
       post({ type: 'ready', id });
     } else if (type === 'transcribe_chunk') {
       const { audio, offset } = e.data;
-      const { out, estimated, mode } = await runChunk(audio as Float32Array, id);
-      post({ type: 'chunk_result', id, out, offset, estimated, mode });
+      const { out, estimated, mode, windowSec } = await runChunk(audio as Float32Array, id);
+      post({ type: 'chunk_result', id, out, offset, estimated, mode, windowSec });
     } else if (type === 'transcribe') {
       // Backwards-compatible single-shot path for other callers.
-      const { out, estimated, mode } = await runChunk(e.data.audio as Float32Array, id);
-      post({ type: 'result', id, out, estimated, mode });
+      const { out, estimated, mode, windowSec } = await runChunk(e.data.audio as Float32Array, id);
+      post({ type: 'result', id, out, estimated, mode, windowSec });
     }
   } catch (err: any) {
     post({ type: 'error', id, message: String(err?.message ?? err) });

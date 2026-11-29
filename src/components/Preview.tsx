@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Play, Pause, SkipBack, SkipForward, ChevronsLeft, ChevronsRight, Grid3x3, LayoutGrid, Maximize2, Minimize2, Theater, Repeat, PenLine, Camera, Download, Crop, SlidersHorizontal } from 'lucide-react';
 import { useStore } from '../state/store';
 import { useUI } from '../state/ui';
-import { renderFrame, drawSafeZones, drawThirdsGrid, projectDuration, activeClips, getMedia, sourceTimeOf, type Action } from '../../engine';
+import { renderFrame, drawSafeZones, drawThirdsGrid, projectDuration, activeClips, getMedia, sourceTimeOf, prevClipOnTrack, nextClipOnTrack, type Action } from '../../engine';
 import { toggleMarkerLoop } from '../features/zoneLoop';
 import { downloadBlob, projectPNG } from '../../exporter/artifacts';
 import { getBlob } from '../state/persistence';
@@ -232,9 +232,27 @@ export function Preview() {
     if (!ctx) return;
     // Prefetch the exact source frame for every active layer before drawing —
     // otherwise a freshly created per-clip element can paint a black frame.
-    for (const clip of activeClips(project, playhead)) {
+    const active = activeClips(project, playhead);
+    for (const clip of active) {
       if (clip.kind !== 'media' || !clip.mediaId) continue;
       pool.hint(clip.mediaId, sourceTimeOf(clip, playhead), clip.id);
+    }
+    // Transitions paint the neighbour's frame too; prefetch it at the exact
+    // source time renderFrame will request so crossfades never show a stale
+    // frame on their first painted tick.
+    for (const clip of active) {
+      if (clip.kind !== 'media' || !clip.mediaId) continue;
+      const local = playhead - clip.start;
+      const tin = clip.transitionIn;
+      if (tin && local < tin.duration) {
+        const prev = prevClipOnTrack(project, clip);
+        if (prev?.mediaId) pool.hint(prev.mediaId, sourceTimeOf(prev, Math.max(prev.start + 0.001, playhead)), prev.id);
+      }
+      const tout = clip.transitionOut;
+      if (tout && local > clip.duration - tout.duration) {
+        const next = nextClipOnTrack(project, clip);
+        if (next?.mediaId) pool.hint(next.mediaId, sourceTimeOf(next, Math.max(next.start + 0.001, playhead)), next.id);
+      }
     }
     renderFrame(project, playhead, ctx, pool);
     if (safe) drawSafeZones(ctx, project);

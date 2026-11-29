@@ -66,6 +66,99 @@ export function wordsFromAsr(
   return words.filter((w) => w.word && Number.isFinite(w.start) && Number.isFinite(w.end));
 }
 
+/* ── Chunk boundary merging ───────────────────────────────────────────────────
+ * Every window overlaps the previous one, so speech at a boundary is heard
+ * twice. A word must never be lost just because it starts slightly BEFORE the
+ * previous window's last word ends. Merge by timestamp + text instead of
+ * dropping anything: duplicates collapse into the fuller (later) version,
+ * distinct words at the same instant are kept.
+ */
+
+export interface TranscriptChunkWords {
+  /** ASR words with times LOCAL to the window (as returned by the worker). */
+  words: TranscriptWord[];
+  /** Window start in source seconds. */
+  offset: number;
+  /** Window length, used to spot fragments truncated by the window edge. */
+  windowSec?: number;
+  /** The final window may end mid-word; its last word is not a fragment. */
+  last?: boolean;
+}
+
+type ScoredWord = TranscriptWord & { __fragment?: boolean };
+
+const normWord = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+
+/** Are these two observations of the SAME spoken word? */
+function sameSpokenWord(a: ScoredWord, b: ScoredWord): boolean {
+  const na = normWord(a.word);
+  const nb = normWord(b.word);
+  if (!na || !nb) return false;
+  const overlap = Math.min(a.end, b.end) - Math.max(a.start, b.start);
+  const gap = Math.max(a.start, b.start) - Math.min(a.end, b.end);
+  // Same word can repeat ("no no no"), so require overlapping/nearby timing.
+  if (overlap <= 0 && gap > 0.12) return false;
+  if (na === nb) return true;
+  // A word cut off by the window edge ("recog" vs "recognition") is still one
+  // word. Only merge when the shorter form is a real prefix/suffix and the
+  // intervals substantially overlap.
+  const short = na.length <= nb.length ? na : nb;
+  const long = na.length <= nb.length ? nb : na;
+  const shorterDur = Math.min(a.end - a.start, b.end - b.start);
+  return short.length >= 2 && (long.startsWith(short) || long.endsWith(short))
+    && shorterDur > 0 && overlap > shorterDur * 0.35;
+}
+
+function preferWord(a: ScoredWord, b: ScoredWord): ScoredWord {
+  if (!!a.__fragment !== !!b.__fragment) return a.__fragment ? b : a;
+  const da = a.end - a.start;
+  const db = b.end - b.start;
+  if (Math.abs(db - da) > 1e-6) return db > da ? b : a;
+  if (Math.abs((b.conf ?? 0) - (a.conf ?? 0)) > 1e-6) return (b.conf ?? 0) > (a.conf ?? 0) ? b : a;
+  return b.end >= a.end ? b : a;
+}
+
+/**
+ * Merge overlapping chunk results without losing boundary words. Exported so
+ * boundary behaviour can be proven with synthetic ASR results in tests.
+ */
+export function mergeTranscriptWords(chunks: TranscriptChunkWords[]): TranscriptWord[] {
+  const scored: ScoredWord[] = [];
+  for (const chunk of chunks) {
+    const offset = Number.isFinite(chunk.offset) ? chunk.offset : 0;
+    const windowEnd = chunk.windowSec != null && Number.isFinite(chunk.windowSec)
+      ? chunk.windowSec + offset : null;
+    for (const w of chunk.words) {
+      const start = w.start + offset;
+      const end = w.end + offset;
+      if (!w.word || !Number.isFinite(start) || !Number.isFinite(end)) continue;
+      const fragment = windowEnd != null && !chunk.last && end >= windowEnd - 0.05;
+      scored.push({ ...w, start, end, __fragment: fragment });
+    }
+  }
+  scored.sort((a, b) => a.start - b.start || b.end - a.end || a.word.localeCompare(b.word));
+
+  const merged: ScoredWord[] = [];
+  for (const w of scored) {
+    const i = merged.findIndex((m) => sameSpokenWord(m, w));
+    if (i < 0) { merged.push(w); continue; }
+    const prev = merged[i];
+    const pick = preferWord(prev, w);
+    // A fragment truncated by the window edge has an unreliable end time: if
+    // the other window has the full word, trust it completely.
+    const oneFragment = !!prev.__fragment !== !!w.__fragment;
+    merged[i] = {
+      ...pick,
+      start: oneFragment ? pick.start : Math.min(prev.start, w.start),
+      end: oneFragment ? pick.end : Math.max(prev.end, w.end),
+      estimated: prev.estimated && w.estimated ? true : undefined,
+      __fragment: prev.__fragment && w.__fragment,
+    };
+  }
+  merged.sort((a, b) => a.start - b.start || a.end - b.end);
+  return merged.map(({ __fragment: _fragment, ...w }) => w);
+}
+
 export class TranscriptClient {
   private worker: Worker | null = null;
   private pending = new Map<string, { resolve: (v: any) => void; reject: (e: Error) => void; onProgress?: (p: TranscriptProgress) => void }>();
@@ -134,32 +227,28 @@ export class TranscriptClient {
     const totalSec = audio.length / SAMPLE_RATE;
 
     const wanted = Math.max(MIN_CHUNK_SEC, Math.min(MAX_CHUNK_SEC, options.chunkSec ?? 30));
-    const overlap = Math.max(0, Math.min(5, options.overlapSec ?? 2));
+    // A real overlap is required: the next window must hear the words that
+    // began near the previous window's right edge. Never allow zero overlap.
+    const overlap = Math.max(1, Math.min(5, options.overlapSec ?? 2));
     const useChunks = totalSec > wanted + overlap;
 
-    const words: TranscriptWord[] = [];
+    const batches: TranscriptChunkWords[] = [];
     let estimated = false;
     let languageDetected: string | undefined;
-    let acceptedUntil = -Infinity;
     let chunkIndex = 0;
     const chunkCount = useChunks
       ? Math.ceil(totalSec / Math.max(1, wanted - overlap)) : 1;
 
-    const consume = (response: any, offset: number, chunkSec: number) => {
+    const consume = (response: any, offset: number, chunkSec: number, last = false) => {
       const out = response?.out ?? response;
       const isEstimated = !!response?.estimated || !!out?.estimatedTimestamps;
       const mode: AsrMode = response?.mode ?? (isEstimated ? 'chunk' : 'word');
       estimated = estimated || isEstimated;
       languageDetected = languageDetected || out?.language;
       const local = wordsFromAsr(out, chunkSec, isEstimated, mode);
-      for (const w of local) {
-        const start = w.start + offset;
-        // Drop words already covered by the overlapping previous chunk.
-        if (start < acceptedUntil - 0.1) continue;
-        const end = w.end + offset;
-        words.push({ ...w, start, end });
-        if (end > acceptedUntil) acceptedUntil = end;
-      }
+      // Keep EVERY word. Dedup happens once, across all windows, by time +
+      // text (see mergeTranscriptWords), so a boundary word is never dropped.
+      batches.push({ words: local, offset, windowSec: chunkSec, last });
     };
 
     if (useChunks) {
@@ -183,16 +272,16 @@ export class TranscriptClient {
             note: p.note ?? `Transcribing ${chunkIndex + 1}/${chunkCount}`,
           });
         });
-        consume(response, start, chunk.length / SAMPLE_RATE);
+        consume(response, start, chunk.length / SAMPLE_RATE, start + wanted >= totalSec - 0.05);
         chunkIndex++;
       }
     } else {
       onProgress?.({ stage: 'transcribe', pct: 0.15, note: 'Running Whisper (this can take a while on CPU)' });
       const response = await this.call('transcribe', { audio, language }, (p) => onProgress?.(p));
-      consume(response, 0, totalSec);
+      consume(response, 0, totalSec, true);
     }
 
-    words.sort((a, b) => a.start - b.start || a.end - b.end);
+    const words = mergeTranscriptWords(batches);
     const segments = segmentWords(words);
     onProgress?.({ stage: 'transcribe', pct: 1, note: `Transcribed ${words.length} words` });
     const note = estimated
