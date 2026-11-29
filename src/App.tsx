@@ -20,6 +20,7 @@ import { ProjectsDialog } from './components/ProjectsDialog';
 import { NewProjectDialog } from './components/NewProjectDialog';
 import { AIControlDialog } from './components/AIControlDialog';
 import { Toasts } from './components/Toasts';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { connectAgentBridge } from './api/agentBridge';
 
 export default function App() {
@@ -117,25 +118,35 @@ export default function App() {
           <>
             <div className="flex-1 flex min-h-0 relative">
               <div className="flex-1 min-w-0 flex flex-col bg-ink-950">
-                <Preview />
+                <ErrorBoundary panel label="Preview">
+                  <Preview />
+                </ErrorBoundary>
               </div>
             </div>
-            <Timeline />
+            <ErrorBoundary panel label="Timeline">
+              <Timeline />
+            </ErrorBoundary>
           </>
         ) : (
         <>
           <div className="flex-1 flex min-h-0 relative gap-px bg-line">
-            <MediaLibrary
-              overlayOpen={leftOverlay}
-              onOverlayClose={() => setLeftOverlay(false)}
-            />
+            <ErrorBoundary panel label="Media library">
+              <MediaLibrary
+                overlayOpen={leftOverlay}
+                onOverlayClose={() => setLeftOverlay(false)}
+              />
+            </ErrorBoundary>
             <div className="flex-1 min-w-0 flex flex-col bg-ink-950">
-              <Preview />
+              <ErrorBoundary panel label="Preview">
+                <Preview />
+              </ErrorBoundary>
             </div>
-            <RightPanel
-              overlayOpen={rightOverlay}
-              onOverlayClose={() => setRightOverlay(false)}
-            />
+            <ErrorBoundary panel label="Inspector">
+              <RightPanel
+                overlayOpen={rightOverlay}
+                onOverlayClose={() => setRightOverlay(false)}
+              />
+            </ErrorBoundary>
             {/* scrim behind overlay panels (<lg only); click outside closes */}
             {(leftOverlay || rightOverlay) && (
               <div
@@ -144,7 +155,9 @@ export default function App() {
               />
             )}
           </div>
-          <Timeline />
+          <ErrorBoundary panel label="Timeline">
+            <Timeline />
+          </ErrorBoundary>
         </>
         )
       ) : workspace === 'color' ? (

@@ -3,7 +3,7 @@ import { RefreshCw, Trash2, AlertTriangle, Download } from 'lucide-react';
 import { listProjects } from '../state/persistence';
 import { downloadBlob } from '../../exporter/artifacts';
 
-interface Props { children: ReactNode }
+interface Props { children: ReactNode; /** Show a compact inline error instead of the full-screen rescue card. */ panel?: boolean; label?: string }
 interface State { error: Error | null; backupError: string }
 
 /** Last-resort guard: a render crash must never leave a blank, unrecoverable
@@ -51,6 +51,24 @@ export class ErrorBoundary extends Component<Props, State> {
 
   render() {
     if (!this.state.error) return this.props.children;
+    if (this.props.panel) {
+      // A panel crash must not take down the rest of the editor. Offer a local
+      // retry; the rest of the app keeps working.
+      const label = this.props.label ? `${this.props.label} ` : '';
+      return (
+        <div className="h-full w-full flex flex-col items-center justify-center gap-2 bg-ink-950 text-paper p-4 text-center">
+          <div className="w-9 h-9 rounded-lg bg-heat/15 border border-heat/30 flex items-center justify-center">
+            <AlertTriangle size={16} className="text-heat" />
+          </div>
+          <p className="text-[12px] font-medium text-paper">{label}couldn’t render</p>
+          <p className="text-[10px] text-paper-faint break-words max-w-[220px]">{this.state.error.message}</p>
+          <button className="btn-solid text-[11px]" onClick={() => this.setState({ error: null, backupError: '' })}>
+            <RefreshCw size={12} /> Retry
+          </button>
+          <p className="text-[9px] text-paper-faint/70">The rest of the editor is still working.</p>
+        </div>
+      );
+    }
     return (
       <div className="h-full flex items-center justify-center bg-ink-950 text-paper p-6">
         <div className="panel max-w-md w-full p-6 text-center cf-crash-card">

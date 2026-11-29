@@ -708,10 +708,13 @@ export function CaptionsTab() {
         {captions.length === 0 && <Hint>No captions yet. Click a style card above to add one to the video, or use the + button at the playhead.</Hint>}
         {captions.map((c) => {
           const isSel = selection.includes(c.id);
+          const isActive = playhead >= c.start && playhead < c.start + c.duration;
           return (
             <div key={c.id}
-              className={`rounded-lg border transition-colors ${isSel ? 'border-signal/50 bg-signal/5' : 'border-line hover:bg-ink-800'}`}>
+              className={`rounded-lg border transition-colors ${isSel ? 'border-signal/50 bg-signal/5' : isActive ? 'border-signal/25 bg-ink-800/60' : 'border-line hover:bg-ink-800'}`}>
               <div className="flex items-center gap-1.5 px-2 py-1.5">
+                <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${isActive ? 'bg-signal animate-pulse-dot' : 'bg-ink-600'}`}
+                  title={isActive ? 'At the playhead' : 'Not at the playhead'} />
                 <button className="text-[10px] text-paper-faint hover:text-signal font-mono shrink-0" title="Seek to start and select"
                   onClick={() => seekTo(c.id, c.start)}>
                   {fmtTime(c.start)}

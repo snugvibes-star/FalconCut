@@ -372,7 +372,7 @@ export class MediaPool implements MediaResolver {
         // Browsers cannot play a video element backward — scrub instead
         // (seek per frame, same path as paused scrubbing). Honest, stable.
         if (!v.el.paused) v.el.pause();
-        if (Math.abs(v.el.currentTime - w.expected) > 0.04) this.seekEntry(v, w.expected);
+        if (Math.abs(v.el.currentTime - w.expected) > MediaPool.SEEK_EPS) this.seekEntry(v, w.expected);
         continue;
       }
       // previewRate is a preview-only multiplier; the export engine never sees it.
@@ -380,12 +380,17 @@ export class MediaPool implements MediaResolver {
       if (playing) {
         const drift = Math.abs(v.el.currentTime - w.expected);
         if (drift > 0.15) {
-          v.el.currentTime = w.expected;
+          // A raw currentTime assignment leaves a stale pending seek alive;
+          // that pending seek can overwrite the correction a tick later and
+          // show the wrong frame after a rapid pause/play.
+          this.seekEntry(v, w.expected);
         }
         if (v.el.paused) v.el.play().catch(() => {});
       } else {
         if (!v.el.paused) v.el.pause();
-        if (Math.abs(v.el.currentTime - w.expected) > 0.04) this.seekEntry(v, w.expected);
+        // 0.04 s skipped a full frame at 30 fps and left wrong frames after
+        // pause. Use the same frame-scale tolerance as paused scrubbing.
+        if (Math.abs(v.el.currentTime - w.expected) > MediaPool.SEEK_EPS) this.seekEntry(v, w.expected);
       }
     }
     // Long audio assets have no AudioBuffer: play their native <audio>

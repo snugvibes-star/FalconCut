@@ -19,6 +19,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useStore } from '../../state/store';
 import { useUI } from '../../state/ui';
 import { defaultTransform, getMedia, sourceTimeOf, uid, type Action, type Clip } from '../../../engine';
+import { fitFraming, projectToSource } from '../../features/cropGeometry';
 
 interface Rect { x: number; y: number; w: number; h: number } // source pixels
 type Handle = 'l' | 'r' | 't' | 'b' | 'tl' | 'tr' | 'bl' | 'br';
@@ -58,9 +59,10 @@ export function CropOverlay({ scale }: { scale: number }) {
     : null;
 
   const W = project.settings.width, H = project.settings.height;
-  const fs = size ? Math.min(W / size.width, H / size.height) : 1;
-  const ox = size ? (W - size.width * fs) / 2 : 0;
-  const oy = size ? (H - size.height * fs) / 2 : 0;
+  /* The crop box must sit on the SAME pixels the renderer paints. The shared
+   * geometry helper mirrors render.ts's fit math for cover/contain/fill. */
+  const framing = fitFraming(clip?.fit ?? 'cover', size?.width ?? W, size?.height ?? H, W, H);
+  const { fsX, fsY, ox, oy } = framing;
 
   const clipId = clip?.id;
   const cropSig = clip
@@ -116,14 +118,14 @@ export function CropOverlay({ scale }: { scale: number }) {
     }
 
     const src = usable ? pool.frame(asset!.id, sourceTimeOf(clip!, playhead), clip!.id) : null;
-    const ix = ox * scale, iy = oy * scale, iw = size.width * fs * scale, ih = size.height * fs * scale;
+    const ix = ox * scale, iy = oy * scale, iw = size.width * fsX * scale, ih = size.height * fsY * scale;
     if (src) ctx.drawImage(src, ix, iy, iw, ih);
     else { ctx.strokeStyle = '#374151'; ctx.lineWidth = 1; ctx.strokeRect(ix, iy, iw, ih); }
 
     const r = rectRef.current;
     if (!r) return;
-    const rx = (ox + r.x * fs) * scale, ry = (oy + r.y * fs) * scale;
-    const rw = r.w * fs * scale, rh = r.h * fs * scale;
+    const rx = (ox + r.x * fsX) * scale, ry = (oy + r.y * fsY) * scale;
+    const rw = r.w * fsX * scale, rh = r.h * fsY * scale;
 
     ctx.fillStyle = 'rgba(3,4,7,0.72)';
     ctx.fillRect(ix, iy, iw, Math.max(0, ry - iy));
@@ -158,7 +160,8 @@ export function CropOverlay({ scale }: { scale: number }) {
     const r = el.getBoundingClientRect();
     const px = (e.clientX - r.left) / scale;
     const py = (e.clientY - r.top) / scale;
-    return { x: clamp((px - ox) / fs, 0, size!.width), y: clamp((py - oy) / fs, 0, size!.height) };
+    const src = projectToSource(px, py, framing);
+    return { x: clamp(src.x, 0, size!.width), y: clamp(src.y, 0, size!.height) };
   };
 
   const onDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -166,10 +169,9 @@ export function CropOverlay({ scale }: { scale: number }) {
     try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* synthetic */ }
     const p = toSource(e);
     const r = rectRef.current;
-    const tol = 12 / scale / fs;
-    const near = (a: number, b: number) => Math.abs(a - b) <= tol;
-    const nx = near(p.x, r.x) ? 'l' : near(p.x, r.x + r.w) ? 'r' : null;
-    const ny = near(p.y, r.y) ? 't' : near(p.y, r.y + r.h) ? 'b' : null;
+    const tolX = 12 / scale / fsX, tolY = 12 / scale / fsY;
+    const nx = Math.abs(p.x - r.x) <= tolX ? 'l' : Math.abs(p.x - r.x - r.w) <= tolX ? 'r' : null;
+    const ny = Math.abs(p.y - r.y) <= tolY ? 't' : Math.abs(p.y - r.y - r.h) <= tolY ? 'b' : null;
     if (nx && ny) { dragRef.current = { kind: 'handle', h: `${ny}${nx}` as Handle, start: p, orig: { ...r } }; return; }
     if (nx || ny) { dragRef.current = { kind: 'handle', h: (nx || ny) as Handle, start: p, orig: { ...r } }; return; }
     if (p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h) {
@@ -253,6 +255,9 @@ export function CropOverlay({ scale }: { scale: number }) {
   const sy = nativeH > 0 ? (H / nativeH) * clipScale : 1;
   const sampleScale = fitMode === 'fill' ? Math.max(sx, sy) : fitMode === 'contain' ? Math.min(sx, sy) : Math.max(sx, sy);
   const fitHint = fitMode === 'fill' ? 'stretched to frame' : fitMode === 'contain' ? 'letterboxed to frame' : 'scaled to cover frame';
+  /* A 9:16 project on a phone can be ~120 px wide. Long copy and stacked
+   * buttons cover the region the user is trying to crop. */
+  const small = Math.round(W * scale) < 320;
 
   return (
     <>
@@ -269,14 +274,20 @@ export function CropOverlay({ scale }: { scale: number }) {
         <span className="font-semibold text-signal">REGION</span>
         {nativeW > 0 && (
           <span className="ml-1" title="A crop keeps only the source pixels inside the box. Upscaling resamples them; it does not generate new detail. Choose a higher export resolution to give each source pixel more output pixels.">
-            {nativeW}×{nativeH}px → {W}×{H} · {fitMode === 'fill' ? `${sx.toFixed(2)}×/${sy.toFixed(2)}×` : `${sampleScale.toFixed(2)}×`} resample ({fitHint})
+            {nativeW}×{nativeH}px{!small && ` → ${W}×${H} · ${fitMode === 'fill' ? `${sx.toFixed(2)}×/${sy.toFixed(2)}×` : `${sampleScale.toFixed(2)}×`} resample (${fitHint})`}
           </span>
         )}
-        <span className="ml-1 hidden min-[500px]:inline">drag the box or its handles</span>
+        {!small && <span className="ml-1 hidden min-[500px]:inline">drag the box or its handles</span>}
       </div>
-      <div className="absolute bottom-1.5 left-1/2 z-20 flex max-w-[calc(100%-0.75rem)] -translate-x-1/2 flex-wrap items-center justify-center gap-1 rounded-lg border border-line bg-ink-950/90 px-1.5 py-1 shadow-panel">
-        <button className="btn-ghost px-2 py-1 text-[clamp(9px,2.2vw,11px)] leading-tight" onClick={applyCrop} disabled={!rect || !size} title="Crop the original clip (non-destructive)">Apply Crop</button>
-        <button className="btn-solid px-2 py-1 text-[clamp(9px,2.2vw,11px)] leading-tight" onClick={extractAsNewClip} disabled={!rect || !size} title="Create an independent clip containing only the selected region">Extract as New Clip</button>
+      <div className={`absolute bottom-1.5 left-1/2 z-20 flex max-w-[calc(100%-0.75rem)] -translate-x-1/2 items-center justify-center gap-1 rounded-lg border border-line bg-ink-950/90 px-1.5 py-1 shadow-panel ${small ? 'flex-nowrap' : 'flex-wrap'}`}>
+        <button className="btn-ghost !min-h-0 shrink-0 whitespace-nowrap px-2 py-1 text-[clamp(9px,2.2vw,11px)] leading-tight"
+          onClick={applyCrop} disabled={!rect || !size} title="Crop the original clip (non-destructive)">
+          {small ? 'Crop' : 'Apply Crop'}
+        </button>
+        <button className="btn-solid !min-h-0 shrink-0 whitespace-nowrap px-2 py-1 text-[clamp(9px,2.2vw,11px)] leading-tight"
+          onClick={extractAsNewClip} disabled={!rect || !size} title="Create an independent clip containing only the selected region">
+          {small ? 'Extract' : 'Extract as New Clip'}
+        </button>
       </div>
     </>
   );

@@ -458,10 +458,45 @@ export const useStore = create<State>()((set, get) => {
       let cursor = projectDuration(p0);
       const videoTrack = p0.tracks.find((t) => t.kind === 'video')?.id;
       const audioTrack = p0.tracks.find((t) => t.kind === 'audio')?.id;
+      /** Drop the same file twice and the existing asset is reused instead of
+       *  storing a second copy and polluting the media library. */
+      const addedThisBatch: MediaAsset[] = [];
+      const placeOnTimeline = (id: string, asset: MediaAsset, type: MediaAsset['type']) => {
+        if (!addToTimeline) return;
+        const dur = Math.max(0.5, asset.duration || 5);
+        const link = type === 'video' && asset.hasAudio && !!videoTrack && !!audioTrack
+          && asset.duration <= LONG_MEDIA_SECONDS && (asset.size ?? 0) <= LARGE_MEDIA_BYTES;
+        if (link) {
+          const groupId = uid('grp');
+          actions.push({ type: 'add_clip', clip: { trackId: videoTrack!, mediaId: id, start: cursor, duration: dur, inPoint: 0, volume: 0, groupId, mediaRole: 'video' } });
+          actions.push({ type: 'add_clip', clip: { trackId: audioTrack!, mediaId: id, start: cursor, duration: dur, inPoint: 0, groupId, mediaRole: 'audio' } });
+          cursor += dur;
+          return;
+        }
+        const trackId = type === 'audio' ? audioTrack : videoTrack;
+        if (!trackId) return;
+        // Music should score the existing picture, so the FIRST audio file
+        // lands at 0. Further audio files append in free space instead of
+        // stacking on top of it.
+        const hasAudioClips = !!audioTrack && p0.clips.some((c) => c.trackId === audioTrack);
+        const start = type === 'audio' && !hasAudioClips ? 0 : cursor;
+        actions.push({ type: 'add_clip', clip: { trackId, mediaId: id, start, duration: dur, inPoint: 0 } });
+        cursor = Math.max(cursor, start + dur);
+      };
       for (const file of files) {
         try {
           const type = classifyFile(file);
-          const id = uid('media');
+          // Same name + size + MIME from this project's own imports = the same
+          // file dropped again. Reuse it rather than writing a duplicate blob.
+          const sameFile = (m: MediaAsset) => m.source === 'file' && m.name === file.name && m.size === file.size && (m.mime || '') === (file.type || '');
+          const existing = [...addedThisBatch, ...p0.media].find(sameFile);
+          if (existing) {
+            placeOnTimeline(existing.id, existing, type);
+            imported++;
+            ids.push(existing.id);
+            continue;
+          }
+          let id = uid('media');
           const blobKey = `media_${id}`;
           // Preflight local storage. A multi-GB movie that does not fit must
           // fail with a clear reason, not a generic "skipped" toast.
@@ -502,27 +537,8 @@ export const useStore = create<State>()((set, get) => {
           if (epoch !== projectEpoch) throw new Error('Project changed during import.');
           await get().pool.register(asset, file);
           actions.push({ type: 'add_media', asset });
-          if (addToTimeline) {
-            const dur = Math.max(0.5, asset.duration || 5);
-            // Kdenlive-style linked AV import: a short video with sound lands
-            // as a grouped video clip + audio clip. The video half is muted so
-            // the audio graph plays the sound exactly once. Long files keep
-            // native element audio instead (no giant PCM allocation).
-            const link = type === 'video' && asset.hasAudio && !!videoTrack && !!audioTrack
-              && asset.duration <= LONG_MEDIA_SECONDS && file.size <= LARGE_MEDIA_BYTES;
-            if (link) {
-              const groupId = uid('grp');
-              actions.push({ type: 'add_clip', clip: { trackId: videoTrack!, mediaId: id, start: cursor, duration: dur, inPoint: 0, volume: 0, groupId, mediaRole: 'video' } });
-              actions.push({ type: 'add_clip', clip: { trackId: audioTrack!, mediaId: id, start: cursor, duration: dur, inPoint: 0, groupId, mediaRole: 'audio' } });
-              cursor += dur;
-            } else {
-              const trackId = type === 'audio' ? audioTrack : videoTrack;
-              if (trackId) {
-                actions.push({ type: 'add_clip', clip: { trackId, mediaId: id, start: type === 'audio' ? 0 : cursor, duration: dur, inPoint: 0 } });
-                if (type !== 'audio') cursor += dur;
-              }
-            }
-          }
+          placeOnTimeline(id, asset, type);
+          addedThisBatch.push(asset);
           imported++;
           ids.push(id);
         } catch (err) {

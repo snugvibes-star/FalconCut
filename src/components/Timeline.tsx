@@ -1018,31 +1018,34 @@ export function Timeline() {
         <div className={`h-px w-full transition-colors ${paneResizing ? 'bg-signal/70' : 'bg-line group-hover:bg-signal/60'}`} />
       </div>
       <div className="cf-toolbar shrink-0 flex items-center gap-1 px-2 border-b border-line">
-        <button className="icon-btn" title="Collapse timeline" onClick={() => ui.setTimelineCollapsed(true)}><ChevronDown size={15} /></button>
-        <button className="icon-btn" onClick={splitAtPlayhead} title="Split at playhead (S)"><Scissors size={15} /></button>
-        <button className="icon-btn" onClick={deleteSel} disabled={!selection.length} title="Ripple delete selected (Del)"><Trash2 size={15} /></button>
-        <button className="icon-btn" onClick={() => runEditorAction('nudgeBack')} disabled={!selection.length} title="Nudge selection left one frame (Alt+←)"><ArrowLeft size={15} /></button>
-        <button className="icon-btn" onClick={() => runEditorAction('nudgeFwd')} disabled={!selection.length} title="Nudge selection right one frame (Alt+→)"><ArrowRight size={15} /></button>
-        <button className={`icon-btn ${snap ? 'text-signal' : ''}`} onClick={() => ui.setSnap(!ui.snap)} title={`Snapping ${snap ? 'on' : 'off'} (N) — hold Alt while dragging to bypass`}><Magnet size={15} /></button>
+        <button className="icon-btn" title="Collapse timeline" aria-label="Collapse timeline" onClick={() => ui.setTimelineCollapsed(true)}><ChevronDown size={15} /></button>
+        <div className="h-5 w-px bg-line mx-0.5" />
+        <button className="icon-btn" onClick={splitAtPlayhead} title="Split at playhead (S)" aria-label="Split at playhead"><Scissors size={15} /></button>
+        <button className="icon-btn" onClick={deleteSel} disabled={!selection.length} title="Ripple delete selected (Del)" aria-label="Ripple delete selected"><Trash2 size={15} /></button>
+        <button className="icon-btn" onClick={() => runEditorAction('nudgeBack')} disabled={!selection.length} title="Nudge selection left one frame (Alt+←)" aria-label="Nudge left"><ArrowLeft size={15} /></button>
+        <button className="icon-btn" onClick={() => runEditorAction('nudgeFwd')} disabled={!selection.length} title="Nudge selection right one frame (Alt+→)" aria-label="Nudge right"><ArrowRight size={15} /></button>
+        <div className="h-5 w-px bg-line mx-0.5" />
+        <button className={`icon-btn ${snap ? 'text-signal' : ''}`} onClick={() => ui.setSnap(!ui.snap)} title={`Snapping ${snap ? 'on' : 'off'} (N) — hold Alt while dragging to bypass`} aria-label="Toggle snapping" aria-pressed={snap}><Magnet size={15} /></button>
         <button
-          className="icon-btn px-1.5 text-[10px] font-semibold"
+          className="icon-btn px-2 text-[10px] font-semibold min-w-[62px]"
           title={`Edit mode: ${ui.editMode} — click for ${ui.editMode === 'snap' ? 'overwrite' : ui.editMode === 'overwrite' ? 'insert (ripple)' : 'snap to gap'}`}
+          aria-label={`Edit mode: ${ui.editMode}`}
           onClick={() => ui.setEditMode(ui.editMode === 'snap' ? 'overwrite' : ui.editMode === 'overwrite' ? 'insert' : 'snap')}
-        >{ui.editMode === 'snap' ? 'SNAP' : ui.editMode === 'overwrite' ? 'OVR' : 'INS'}</button>
-        <button className="icon-btn" onClick={closeGaps} disabled={!hasGaps} title="Close gaps on video/audio tracks"><ChevronsRightLeft size={15} /></button>
-        <button className="icon-btn px-1.5 text-[10px]" onClick={() => runEditorAction('zoneLift')} title="Lift I/O zone: remove clips inside it, leave a gap"><Scissors size={13} /> LIFT</button>
-        <button className="icon-btn px-1.5 text-[10px]" onClick={() => runEditorAction('zoneExtract')} title="Extract I/O zone: remove clips inside it and close the gap"><Trash2 size={13} /> EXT</button>
-        <div className="h-5 w-px bg-line mx-1" />
-        <button className="icon-btn" onClick={addMarker} title="Add marker at playhead"><Flag size={15} /></button>
-        <div className="h-5 w-px bg-line mx-1" />
-        <button className="icon-btn" onClick={() => useStore.getState().setZoom(zoom / 1.3)} title="Zoom out (-)"><ZoomOut size={15} /></button>
-        <button className="icon-btn" onClick={() => useStore.getState().setZoom(zoom * 1.3)} title="Zoom in (+)"><ZoomIn size={15} /></button>
-        <input type="range" min={2} max={600} step={1} value={Math.round(zoom)} onChange={(e) => useStore.getState().setZoom(Number(e.target.value))} className="w-24 mx-1" title="Zoom (px per second)" />
-        <span className="text-[11px] text-paper-faint font-mono ml-1">{Math.round(zoom)}px/s</span>
+        >{ui.editMode === 'snap' ? 'Snap' : ui.editMode === 'overwrite' ? 'Overwrite' : 'Insert'}</button>
+        <button className="icon-btn" onClick={closeGaps} disabled={!hasGaps} title="Close gaps on video/audio tracks" aria-label="Close gaps"><ChevronsRightLeft size={15} /></button>
+        <button className="icon-btn px-1.5 text-[10px]" onClick={() => runEditorAction('zoneLift')} title="Lift I/O zone: remove clips inside it, leave a gap" aria-label="Lift zone"><Scissors size={13} /> Lift</button>
+        <button className="icon-btn px-1.5 text-[10px]" onClick={() => runEditorAction('zoneExtract')} title="Extract I/O zone: remove clips inside it and close the gap" aria-label="Extract zone"><Trash2 size={13} /> Extract</button>
+        <div className="h-5 w-px bg-line mx-0.5" />
+        <button className="icon-btn" onClick={addMarker} title="Add marker at playhead" aria-label="Add marker"><Flag size={15} /></button>
+        <div className="h-5 w-px bg-line mx-0.5" />
+        <button className="icon-btn" onClick={() => useStore.getState().setZoom(zoom / 1.3)} title="Zoom out (-)" aria-label="Zoom out"><ZoomOut size={15} /></button>
+        <input type="range" min={2} max={600} step={1} value={Math.round(zoom)} onChange={(e) => useStore.getState().setZoom(Number(e.target.value))} className="w-20 mx-1" title="Zoom (px per second)" aria-label="Timeline zoom" />
+        <span className="text-[10px] text-paper-faint font-mono tabular-nums ml-0.5 w-[54px]">{Math.round(zoom)}px/s</span>
+        <button className="icon-btn" onClick={() => useStore.getState().setZoom(zoom * 1.3)} title="Zoom in (+)" aria-label="Zoom in"><ZoomIn size={15} /></button>
         <div className="flex-1" />
-        <button className="btn-ghost text-xs py-1" onClick={() => addTrack('video')}><Plus size={13} /> Video</button>
-        <button className="btn-ghost text-xs py-1" onClick={() => addTrack('audio')}><Plus size={13} /> Audio</button>
-        <button className="btn-ghost text-xs py-1" onClick={() => addTrack('text')}><Plus size={13} /> Text</button>
+        <button className="btn-ghost text-[11px] py-1" onClick={() => addTrack('video')} title="Add a video track"><Plus size={13} /> Video</button>
+        <button className="btn-ghost text-[11px] py-1" onClick={() => addTrack('audio')} title="Add an audio track"><Plus size={13} /> Audio</button>
+        <button className="btn-ghost text-[11px] py-1" onClick={() => addTrack('text')} title="Add a text track"><Plus size={13} /> Text</button>
       </div>
 
       <div ref={scrollRef} className="flex-1 min-h-0 overflow-auto relative"

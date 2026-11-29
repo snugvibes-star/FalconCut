@@ -129,12 +129,13 @@ export function TopBar({ leftOpen, rightOpen, onToggleLeft, onToggleRight }: Top
   // controls relocated into a real "more" menu (nothing removed, just moved).
   if (isMobile) {
     return (
-      <header className="cf-safe-top cf-safe-x relative h-auto min-h-11 shrink-0 flex items-center gap-1 px-2 py-1 bg-ink-900 border-b border-line overflow-x-auto">
+      <header className="cf-topbar cf-safe-top cf-safe-x relative h-auto min-h-11 shrink-0 flex items-center gap-1 px-2 py-1 bg-ink-900 border-b border-line overflow-x-auto">
         {panelToggles}
 
         {/* Brand mark stays visible on narrow windows too — it is the only place
             the app is identified once the wordmark is dropped. */}
         <LogoMark size={18} />
+        <span className="cf-brand font-display font-semibold text-[12px] tracking-tight hidden min-[420px]:inline">FalconCut</span>
 
         <div className="flex items-center gap-0.5 shrink-0">
           <button className="icon-btn" disabled={!canUndo} onClick={() => useStore.getState().undo()} title={canUndo ? `Undo ${undoLabel} (Ctrl+Z)` : 'Nothing to undo'}><Undo2 size={15} /></button>
@@ -241,7 +242,7 @@ export function TopBar({ leftOpen, rightOpen, onToggleLeft, onToggleRight }: Top
 
   // ---- ≥768px: pro desktop bar, unchanged layout
   return (
-    <header className="cf-safe-top cf-safe-x relative h-11 shrink-0 flex items-center gap-1.5 px-3 bg-ink-900 border-b border-line">
+    <header className="cf-topbar cf-safe-top cf-safe-x relative h-11 shrink-0 flex items-center gap-1.5 px-3 bg-ink-900 border-b border-line">
       {panelToggles}
 
       {/* LEFT — app mark, project name, autosave, undo/redo */}

@@ -164,7 +164,7 @@ export function CommandPalette() {
   const groups: { title: string; items: PaletteItem[] }[] = [];
 
   if (!q) {
-    const recentItems = recent.map((id) => allById.get(id)).filter((x): x is PaletteItem => !!x);
+    const recentItems = [...new Set(recent)].map((id) => allById.get(id)).filter((x): x is PaletteItem => !!x);
     const shown = new Set(recentItems.map((i) => i.id));
     if (recentItems.length) groups.push({ title: 'Recent', items: recentItems });
     for (const title of GROUP_ORDER) {
@@ -309,8 +309,10 @@ export function CommandPalette() {
         Keyboard shortcuts <span className="font-normal text-paper-faint">({shortcuts.length})</span>
       </summary>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 mt-2">
-        {shortcuts.map(([k, v]) => (
-          <div key={k} className="flex items-baseline justify-between gap-2 px-1 py-0.5">
+        {shortcuts.map(([k, v], i) => (
+          // Remapped combos can collide; a bare key would warn and React could
+          // drop one of the two shortcut rows.
+          <div key={`${k}:${i}`} className="flex items-baseline justify-between gap-2 px-1 py-0.5">
             <kbd className="text-[10px] font-mono text-signal bg-ink-800 border border-line rounded px-1.5 py-0.5 whitespace-nowrap">{k}</kbd>
             <span className="text-[11px] text-paper-dim truncate">{v}</span>
           </div>

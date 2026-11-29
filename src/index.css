@@ -78,6 +78,20 @@ input[type='color']::-webkit-color-swatch { border: 1px solid #3e3e46; border-ra
 
 .no-select { user-select: none; -webkit-user-select: none; }
 
+/* The compact top bar scrolls on narrow windows; a visible scrollbar there
+   reads as a broken second toolbar. Keep the scroll, hide the chrome. */
+.cf-topbar { scrollbar-width: none; }
+.cf-topbar::-webkit-scrollbar { display: none; }
+
+/* Clear keyboard focus on every interactive control, without a ring on mouse
+   clicks. The default browser outline is invisible on the dark canvas. */
+button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible,
+textarea:focus-visible, [role='button']:focus-visible {
+  outline: 2px solid rgb(var(--accent));
+  outline-offset: 2px;
+}
+::selection { background: rgb(var(--accent) / 0.35); color: #fff; }
+
 @keyframes fade-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
 .animate-fade-in { animation: fade-in 0.16s ease-out; }
 

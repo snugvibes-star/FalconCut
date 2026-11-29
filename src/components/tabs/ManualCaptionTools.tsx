@@ -87,7 +87,17 @@ export function ManualCaptionTools() {
     const list = [...selected].sort((a, b) => a.start - b.start);
     const first = list[0];
     const end = list[list.length - 1].start + list[list.length - 1].duration;
-    const actions: Action[] = [{ type: 'trim_clip', clipId: first.id, start: first.start, duration: end - first.start }];
+    const newDuration = end - first.start;
+    const actions: Action[] = [{ type: 'trim_clip', clipId: first.id, start: first.start, duration: newDuration }];
+    // Word times are clip-local. Without rescaling them, a merged caption
+    // keeps only its original words visible and the rest render empty.
+    if (first.text?.words?.length && first.duration > 0) {
+      const factor = newDuration / first.duration;
+      actions.push({
+        type: 'set_text', clipId: first.id,
+        words: first.text.words.map((w) => ({ ...w, start: w.start * factor, end: w.end * factor })),
+      });
+    }
     for (const c of list.slice(1)) actions.push({ type: 'remove_clip', clipId: c.id, ripple: false });
     commit(actions, 'Merge captions');
   };

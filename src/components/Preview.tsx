@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Play, Pause, SkipBack, SkipForward, ChevronsLeft, ChevronsRight, Grid3x3, LayoutGrid, Maximize2, Minimize2, Theater, Repeat, PenLine, Camera, Download, Crop, SlidersHorizontal } from 'lucide-react';
+import { Play, Pause, SkipBack, SkipForward, ChevronsLeft, ChevronsRight, Grid3x3, LayoutGrid, Maximize2, Minimize2, Theater, Repeat, PenLine, Camera, Download, Crop, SlidersHorizontal, Upload, Clapperboard, Music, Image as ImageIcon } from 'lucide-react';
 import { useStore } from '../state/store';
 import { useUI } from '../state/ui';
 import { renderFrame, drawSafeZones, drawThirdsGrid, projectDuration, activeClips, getMedia, sourceTimeOf, prevClipOnTrack, nextClipOnTrack, type Action } from '../../engine';
@@ -111,6 +111,26 @@ export function Preview() {
   const [full, setFull] = useState(false);
   const [capturing, setCapturing] = useState(false);
   const [demoBusy, setDemoBusy] = useState<null | 'showcase' | 'minimal'>(null);
+  /** Drag-over highlight + click-to-pick import, so media can go straight onto
+   *  the canvas even when the left panel is hidden. */
+  const [dragOver, setDragOver] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  /** Import dropped/picked files onto the canvas; failures are reported. */
+  const importDropped = async (files: File[]) => {
+    if (!files.length) return;
+    try {
+      const { imported, skipped } = await useStore.getState().importFiles(files, { addToTimeline: true });
+      if (imported === 0) {
+        useUI.getState().toast(skipped.length ? `Could not import: ${skipped.slice(0, 3).join(', ')}` : 'Nothing to import.', 'error');
+      } else {
+        const note = skipped.length ? ` (${skipped.length} skipped)` : '';
+        useUI.getState().toast(`Imported ${imported} file${imported === 1 ? '' : 's'}${note}`, 'success');
+      }
+    } catch (e) {
+      useUI.getState().toast(e instanceof Error ? e.message : 'Import failed', 'error');
+    }
+  };
 
   /** Both demo buttons fetch/import real media, so they must be single-flight
    * and must report failure instead of silently doing nothing. */
@@ -307,7 +327,10 @@ export function Preview() {
         <span className="text-[10px] font-semibold uppercase tracking-wide text-paper-dim">Preview controls</span>
         <button className="text-[11px] text-signal px-2 py-1" onClick={() => setMoreOpen(false)}>Done</button>
       </div>
-      <div className="grid grid-cols-2 gap-1.5">
+      {/* Any action in this sheet must dismiss it — otherwise it covers the
+          canvas and the crop/freeze UI the user just opened. */}
+      <div className="grid grid-cols-2 gap-1.5"
+        onClick={(e) => { if ((e.target as HTMLElement).closest('button')) setMoreOpen(false); }}>
         <button className="btn-ghost text-[11px] justify-start" onClick={() => jump(-1)}><ChevronsLeft size={14} /> Jump start</button>
         <button className="btn-ghost text-[11px] justify-start" onClick={() => jump(1)}><ChevronsRight size={14} /> Jump end</button>
         <button className={`btn-ghost text-[11px] justify-start ${zoneLoop ? '!text-signal' : ''}`} onClick={toggleLoop}><Repeat size={14} /> Loop zone</button>
@@ -337,7 +360,32 @@ export function Preview() {
       <div
         ref={wrapRef}
         className={`flex-1 min-h-0 flex items-center justify-center relative overflow-hidden p-3 cf-aurora ${scrollable ? 'overflow-auto' : ''}`}
+        onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
+        onDragEnter={(e) => { e.preventDefault(); setDragOver(true); }}
+        onDragLeave={(e) => { if (!wrapRef.current?.contains(e.relatedTarget as Node)) setDragOver(false); }}
+        onDrop={(e) => {
+          e.preventDefault();
+          setDragOver(false);
+          const files = Array.from(e.dataTransfer?.files ?? []);
+          void importDropped(files);
+        }}
       >
+        {/* Whole-canvas drop target, layered above content. */}
+        {dragOver && (
+          <div className="absolute inset-1 z-40 rounded-xl border-2 border-dashed border-signal bg-ink-950/70 backdrop-blur-sm flex flex-col items-center justify-center gap-2 text-signal pointer-events-none">
+            <Upload size={26} />
+            <span className="text-sm font-semibold">Drop to import media</span>
+            <span className="text-[11px] text-paper-dim">Video · audio · image</span>
+          </div>
+        )}
+        <input
+          ref={fileInputRef}
+          type="file"
+          multiple
+          accept="video/*,audio/*,image/*"
+          className="hidden"
+          onChange={(e) => { const files = Array.from(e.target.files ?? []); e.target.value = ''; void importDropped(files); }}
+        />
         {hasContent ? (
           <div className={`relative ${scrollable ? 'm-auto' : ''}`}>
             {/* Hidden rail: dock icon in the gutter on desktop, INSIDE the
@@ -369,28 +417,42 @@ export function Preview() {
             )}
           </div>
         ) : (
-          <div className="text-center max-w-sm">
-            <div className="w-16 h-16 mx-auto mb-4 rounded-2xl bg-ink-800 border border-line flex items-center justify-center">
-              <Grid3x3 size={26} className="text-paper-faint" />
+          <div className="relative w-full max-w-md rounded-2xl border border-line bg-ink-900/70 px-6 py-7 text-center shadow-panel backdrop-blur">
+            <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl border border-signal/30 bg-gradient-to-br from-signal/20 to-mind/15">
+              <Clapperboard size={24} className="text-signal" />
             </div>
-            <h2 className="font-display text-lg font-semibold mb-1">Your canvas is empty</h2>
-            <p className="text-sm text-paper-dim">Import a video, audio or image from the left panel to begin. Everything stays on this device.</p>
+            <h2 className="font-display text-lg font-semibold tracking-tight text-paper">Start with your media</h2>
+            <p className="mx-auto mt-1 max-w-[300px] text-xs leading-relaxed text-paper-dim">
+              Drop a video, audio file or image anywhere on the canvas. Everything is processed on this device.
+            </p>
             <div className="mt-5 flex flex-col items-center gap-2">
               <button
-                className="btn-solid text-xs disabled:opacity-60"
+                className="btn-signal px-4 py-2 text-xs"
+                onClick={() => fileInputRef.current?.click()}
+              >
+                <Upload size={13} /> Import media
+              </button>
+              <div className="flex items-center gap-3 text-[10px] text-paper-faint">
+                <span className="inline-flex items-center gap-1"><Clapperboard size={11} /> Video</span>
+                <span className="inline-flex items-center gap-1"><Music size={11} /> Audio</span>
+                <span className="inline-flex items-center gap-1"><ImageIcon size={11} /> Image</span>
+              </div>
+              <div className="my-2 h-px w-full bg-line" />
+              <button
+                className="btn-ghost text-[11px] disabled:opacity-60"
                 disabled={demoBusy !== null}
                 aria-busy={demoBusy === 'showcase'}
                 onClick={() => { void loadDemo('showcase'); }}
               >
-                {demoBusy === 'showcase' ? 'Loading demo footage…' : 'Load demo — cut · reverse · speed · titles'}
+                {demoBusy === 'showcase' ? 'Loading demo footage…' : 'Load a demo — cut · reverse · speed · titles'}
               </button>
               <button
-                className="btn-ghost text-[11px] disabled:opacity-60"
+                className="text-[10px] text-paper-faint transition-colors hover:text-paper disabled:opacity-50"
                 disabled={demoBusy !== null}
                 aria-busy={demoBusy === 'minimal'}
                 onClick={() => { void loadDemo('minimal'); }}
               >
-                {demoBusy === 'minimal' ? 'Loading minimal demo…' : 'or the minimal demo (sample video, music, title)'}
+                {demoBusy === 'minimal' ? 'Loading minimal demo…' : 'or use the minimal demo'}
               </button>
             </div>
           </div>
@@ -490,6 +552,38 @@ export function Preview() {
               </button>
             </>
           )}
+        </div>
+        {/* Transport scrub bar: a familiar seek surface even when the timeline
+            is collapsed or the preview is in theater mode. */}
+        <div
+          className="group relative h-1.5 cursor-pointer bg-ink-850 touch-none"
+          title="Click or drag to seek"
+          aria-label="Seek"
+          onPointerDown={(e) => {
+            const box = e.currentTarget.getBoundingClientRect();
+            const s = useStore.getState();
+            const seek = (clientX: number) => {
+              const frac = Math.max(0, Math.min(1, (clientX - box.left) / Math.max(1, box.width)));
+              s.pause();
+              s.setPlayhead(frac * dur);
+            };
+            e.currentTarget.setPointerCapture(e.pointerId);
+            seek(e.clientX);
+            const move = (ev: PointerEvent) => seek(ev.clientX);
+            const up = () => {
+              e.currentTarget.removeEventListener('pointermove', move);
+              e.currentTarget.removeEventListener('pointerup', up);
+              e.currentTarget.removeEventListener('pointercancel', up);
+            };
+            e.currentTarget.addEventListener('pointermove', move);
+            e.currentTarget.addEventListener('pointerup', up);
+            e.currentTarget.addEventListener('pointercancel', up);
+          }}
+        >
+          <div className="absolute inset-y-0 left-0 rounded-r bg-signal/70 transition-colors group-hover:bg-signal"
+            style={{ width: `${dur > 0 ? Math.min(100, (playhead / dur) * 100) : 0}%` }} />
+          <div className="absolute top-1/2 h-2.5 w-2.5 -translate-y-1/2 rounded-full border border-ink-950 bg-signal shadow"
+            style={{ left: `calc(${dur > 0 ? Math.min(100, (playhead / dur) * 100) : 0}% - 5px)` }} />
         </div>
         {device === 'phone' && moreOpen && (
           <>
