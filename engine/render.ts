@@ -15,6 +15,7 @@ import { drawMotif } from './motifs';
 import { strokeBounds, boundsSize, drawStrokes, type Bounds } from './drawing';
 import type { DrawingStroke } from './types';
 import type { MediaResolver } from './media';
+import { computeLayerRect } from './previewLayout';
 
 type Ctx2D = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 
@@ -139,17 +140,12 @@ function drawMediaLayer(p: Project, clip: Clip, t: number, ctx: Ctx2D, resolver:
     if (!source) return;
   } else return;
 
-  const cw = sw * (1 - tr.cropL - tr.cropR), ch = sh * (1 - tr.cropT - tr.cropB);
+  // One fit/crop calculation for preview, export and hit testing.
+  const rect = computeLayerRect({ w: sw, h: sh }, { w: W, h: H }, tr, clip.fit);
+  const { sx, sy, cw, ch } = rect;
   if (cw <= 2 || ch <= 2) return;
-  const sx = tr.cropL * sw, sy = tr.cropT * sh;
-  let scaleX: number, scaleY: number;
-  if (clip.fit === 'fill') { scaleX = W / cw; scaleY = H / ch; }
-  else {
-    const s = clip.fit === 'contain' ? Math.min(W / cw, H / ch) : Math.max(W / cw, H / ch);
-    scaleX = s; scaleY = s;
-  }
-  const drawW = cw * scaleX * tr.scale * (o.extraScale ?? 1);
-  const drawH = ch * scaleY * tr.scale * (o.extraScale ?? 1);
+  const drawW = rect.drawW * tr.scale * (o.extraScale ?? 1);
+  const drawH = rect.drawH * tr.scale * (o.extraScale ?? 1);
 
   const fx = resolveEffects(clip, localT, supportsFilter(ctx));
   const mask = clip.mask;

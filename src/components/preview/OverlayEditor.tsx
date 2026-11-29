@@ -16,6 +16,7 @@ import { useStore } from '../../state/store';
 import { useUI } from '../../state/ui';
 import {
   activeClips, getMedia, resolvedTransform, strokeBounds, layoutCaption, drawStrokes,
+  computeLayerRect, layerBounds,
   type Clip, type DrawingStroke, type Project,
 } from '../../../engine';
 import type { MediaPool } from '../../../engine';
@@ -74,15 +75,12 @@ function rectFor(project: Project, clip: Clip, t: number, pool: MediaPool, measu
     if (!asset) return null;
     const size = pool.size(asset.id);
     const sw = size?.width || asset.width || W, sh = size?.height || asset.height || H;
-    const cw = sw * (1 - tr.cropL - tr.cropR), ch = sh * (1 - tr.cropT - tr.cropB);
-    if (cw <= 2 || ch <= 2) return null;
-    if (clip.fit === 'fill') {
-      // render.ts uses independent X/Y scales for fill, so the painted box is
-      // exactly W×H; a uniform scale would make the hit box far larger.
-      return { clip, kind: 'media', cx: W / 2 + tr.x, cy: H / 2 + tr.y, hw: (W * tr.scale) / 2, hh: (H * tr.scale) / 2, rot: (tr.rotation * Math.PI) / 180 };
-    }
-    const s = clip.fit === 'contain' ? Math.min(W / cw, H / ch) : Math.max(W / cw, H / ch);
-    return { clip, kind: 'media', cx: W / 2 + tr.x, cy: H / 2 + tr.y, hw: (cw * s * tr.scale) / 2, hh: (ch * s * tr.scale) / 2, rot: (tr.rotation * Math.PI) / 180 };
+    // Same fit/crop math as the renderer — the handle box can never drift
+    // away from the painted pixels during play, pause or seek.
+    const rect = computeLayerRect({ w: sw, h: sh }, { w: W, h: H }, tr, clip.fit);
+    if (rect.cw <= 2 || rect.ch <= 2) return null;
+    const b = layerBounds(rect, { w: W, h: H }, tr);
+    return { clip, kind: 'media', cx: b.cx, cy: b.cy, hw: b.hw, hh: b.hh, rot: (tr.rotation * Math.PI) / 180 };
   }
   return null;
 }
@@ -167,21 +165,8 @@ export function OverlayEditor({ scale }: { scale: number }) {
     if (draw.tool !== 'select') return;
 
     const hits = hitList(project, playhead, pool, measureRef.current!);
-    // Every visible media layer gets a faint boundary so overlapping overlays
-    // are obvious even when they are not selected.
-    for (const h of hits) {
-      if (h.kind !== 'media' || h.clip.id === selection[0]) continue;
-      const cs = corners(h, S);
-      ctx.save();
-      ctx.strokeStyle = 'rgba(234,234,234,0.35)';
-      ctx.setLineDash([4, 4]);
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      cs.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
-      ctx.closePath();
-      ctx.stroke();
-      ctx.restore();
-    }
+    // Only the selected element gets chrome. Drawing faint dashed boxes around
+    // every media layer read as ghost lines on a stacked layout.
     const sel = hits.find((h) => h.clip.id === selection[0]);
     if (hoverRef.current && !sel) {
       const h = hoverRef.current;

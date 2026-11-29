@@ -5,6 +5,7 @@ export * from './diff';
 export * from './easing';
 export * from './render';
 export * from './media';
+export * from './previewLayout';
 export * from './audio';
 export * from './audioTracks';
 export * from './captions';

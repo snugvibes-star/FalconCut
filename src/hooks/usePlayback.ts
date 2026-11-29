@@ -128,11 +128,11 @@ export function usePlayback() {
       if (t < stopT) return false;
       if (z && z.loop && z.out < dur - 0.01 && stopT > z.in + 0.05) {
         s.pause();
-        s.setPlayhead(z.in, { fromPlayback: true });
+        s.setPlayhead(z.in, { fromPlayback: true, clock: 'audio' });
         s.play();
         return true;
       }
-      s.setPlayhead(stopT, { fromPlayback: true });
+      s.setPlayhead(stopT, { fromPlayback: true, clock: 'audio' });
       s.pool.syncPlayback(activeWithAssets(s.project, stopT), stopT, false, useUI.getState().previewRate);
       s.pause();
       return true;
@@ -146,7 +146,7 @@ export function usePlayback() {
       const clock = clockTime();
       const t = clock >= 0 ? clock : s.playhead + 0.016;
       if (endAtZoneOrEnd(s, t)) return;
-      if (t > s.playhead) s.setPlayhead(t, { fromPlayback: true });
+      if (t > s.playhead) s.setPlayhead(t, { fromPlayback: true, clock: clock >= 0 ? 'audio' : 'fallback' });
       s.pool.syncPlayback(activeWithAssets(s.project, t), t, true, useUI.getState().previewRate);
       rafRef.current = requestAnimationFrame(tick);
     };
@@ -164,7 +164,7 @@ export function usePlayback() {
         if (gap < 0.3) return; // rAF tick is handling it
         lastRef.current = performance.now();
         if (endAtZoneOrEnd(s, clock)) return;
-        s.setPlayhead(clock, { fromPlayback: true });
+        s.setPlayhead(clock, { fromPlayback: true, clock: 'audio' });
         s.pool.syncPlayback(activeWithAssets(s.project, clock), clock, true, useUI.getState().previewRate);
         return;
       }
@@ -172,7 +172,7 @@ export function usePlayback() {
       lastRef.current = performance.now();
       const t = s.playhead + Math.min(0.3, gap);
       if (endAtZoneOrEnd(s, t)) return;
-      s.setPlayhead(t, { fromPlayback: true });
+      s.setPlayhead(t, { fromPlayback: true, clock: 'fallback' });
       s.pool.syncPlayback(activeWithAssets(s.project, t), t, true, useUI.getState().previewRate);
     }, 250);
 

@@ -257,6 +257,14 @@ export class MediaPool implements MediaResolver {
     return this.entryFor(mediaId, useKey)?.el ?? null;
   }
 
+  /** Temporary: render diagnostics (F9 in Preview). */
+  debugEntries() {
+    const rows: { key: string; vw: number; vh: number; t: number; paused: boolean; ready: number; seeking: number | null }[] = [];
+    for (const [id, v] of this.videos) rows.push({ key: id, vw: v.el.videoWidth, vh: v.el.videoHeight, t: +v.el.currentTime.toFixed(3), paused: v.el.paused, ready: v.el.readyState, seeking: v.seekingTo });
+    for (const [key, v] of this.useVideos) rows.push({ key, vw: v.el.videoWidth, vh: v.el.videoHeight, t: +v.el.currentTime.toFixed(3), paused: v.el.paused, ready: v.el.readyState, seeking: v.seekingTo });
+    return rows;
+  }
+
   /** Per-clip <audio> element for a long audio asset. */
   ensureAudioElement(mediaId: string, useKey: string): HTMLAudioElement | null {
     const base = this.audios.get(mediaId);

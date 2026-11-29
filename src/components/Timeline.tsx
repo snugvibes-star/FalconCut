@@ -76,7 +76,7 @@ function Filmstrip({ clip, asset, width }: { clip: Clip; asset: MediaAsset; widt
   if (!thumbs.length) return null;
   return (
     <div className="absolute inset-0 flex opacity-70 pointer-events-none">
-      {thumbs.map((t) => <img key={t.i} src={t.url} alt="" className="h-full object-cover flex-1 min-w-0" draggable={false} />)}
+      {thumbs.map((t) => <img key={t.i} src={t.url} alt="" className="h-full w-full object-contain flex-1 min-w-0 bg-ink-950" draggable={false} />)}
     </div>
   );
 }

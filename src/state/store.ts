@@ -81,6 +81,8 @@ interface State {
   selection: string[];
   playhead: number;
   playing: boolean;
+  /** The single clock that last advanced `playhead`. */
+  clockSource: 'paused' | 'audio' | 'fallback';
   frameTick: number;
   zoom: number; // pixels per second
   ready: boolean;
@@ -151,7 +153,7 @@ interface State {
   trackPoint: (clipId: string, opts: { box: TrackSeed; targetClipId?: string; samples?: number[] }) => Promise<void>;
 
   /* playback + selection */
-  setPlayhead: (t: number, opts?: { fromPlayback?: boolean }) => void;
+  setPlayhead: (t: number, opts?: { fromPlayback?: boolean; clock?: 'audio' | 'fallback' }) => void;
   play: () => void;
   pause: () => void;
   togglePlay: () => void;
@@ -277,6 +279,7 @@ export const useStore = create<State>()((set, get) => {
     selection: [],
     playhead: 0,
     playing: false,
+    clockSource: 'paused',
     frameTick: 0,
     zoom: 80,
     ready: false,
@@ -340,7 +343,7 @@ export const useStore = create<State>()((set, get) => {
       fresh.onFrameReady = () => set((s) => ({ frameTick: s.frameTick + 1 }));
       history.reset(createProject(name, aspect));
       set({
-        project: history.current, pool: fresh, selection: [], playhead: 0, playing: false,
+        project: history.current, pool: fresh, selection: [], playhead: 0, playing: false, clockSource: 'paused',
         versions: [], chat: [], locks: {}, session: null, plan: null, aiBusy: false, planRunning: false,
         lint: relint(history.current), canUndo: false, canRedo: false, undoLabel: '', redoLabel: '',
       });
@@ -372,7 +375,7 @@ export const useStore = create<State>()((set, get) => {
       } catch { /* version store unavailable — keep working without it */ }
       get().pool.dispose();
       history.reset(p);
-      set({ project: p, pool: fresh, selection: [], playhead: 0, playing: false,
+      set({ project: p, pool: fresh, selection: [], playhead: 0, playing: false, clockSource: 'paused',
         versions: savedVersions, chat: [], locks: {}, session: null, plan: null, aiBusy: false, planRunning: false,
         lint: relint(p), canUndo: false, canRedo: false, undoLabel: '', redoLabel: '', saveStatus: 'saved' });
     },
@@ -1041,7 +1044,10 @@ export const useStore = create<State>()((set, get) => {
       // The playback clock passes fromPlayback so its own advances stay silent.
       if (!Number.isFinite(t)) return;
       if (get().playing && !opts?.fromPlayback) get().pause();
-      set({ playhead: Math.max(0, Math.min(t, projectDuration(get().project))) });
+      set({
+        playhead: Math.max(0, Math.min(t, projectDuration(get().project))),
+        clockSource: opts?.fromPlayback ? (opts.clock ?? 'audio') : 'paused',
+      });
     },
     play() {
       // Pressing play at (or past) the end of the timeline restarts from 0 —

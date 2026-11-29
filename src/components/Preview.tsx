@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Play, Pause, SkipBack, SkipForward, ChevronsLeft, ChevronsRight, Grid3x3, LayoutGrid, Maximize2, Minimize2, Theater, Repeat, PenLine, Camera, Download, Crop, SlidersHorizontal, Upload, Clapperboard, Music, Image as ImageIcon } from 'lucide-react';
 import { useStore } from '../state/store';
 import { useUI } from '../state/ui';
-import { renderFrame, drawSafeZones, drawThirdsGrid, projectDuration, activeClips, getMedia, sourceTimeOf, prevClipOnTrack, nextClipOnTrack, type Action } from '../../engine';
+import { renderFrame, drawSafeZones, drawThirdsGrid, projectDuration, activeClips, getMedia, sourceTimeOf, prevClipOnTrack, nextClipOnTrack, resolvedTransform, computePreviewLayout, type Action } from '../../engine';
 import { toggleMarkerLoop } from '../features/zoneLoop';
 import { downloadBlob, projectPNG } from '../../exporter/artifacts';
 import { getBlob } from '../state/persistence';
@@ -43,9 +43,11 @@ function parseTimecode(input: string, fps: number): number | null {
   return null;
 }
 
-function TimecodeInput({ value, fps, onSeek }: { value: number; fps: number; onSeek: (t: number) => void }) {
+function TimecodeInput({ value, fps, playing, onSeek }: { value: number; fps: number; playing: boolean; onSeek: (t: number) => void }) {
   const [draft, setDraft] = useState<string | null>(null);
   const [invalid, setInvalid] = useState(false);
+  // A half-typed draft must never freeze the readout while the clock runs.
+  useEffect(() => { if (playing) { setDraft(null); setInvalid(false); } }, [playing]);
   const commit = () => {
     if (draft === null) return;
     const t = parseTimecode(draft, fps);
@@ -87,6 +89,7 @@ export function Preview() {
   const railVisible = useUI((s) => s.railVisible);
   const setRailVisible = useUI((s) => s.setRailVisible);
   const zoneLoop = useStore((s) => !!s.zone?.loop);
+  const clockSource = useStore((s) => s.clockSource);
   const zoom = useUI((s) => s.previewZoom);
   const previewRate = useUI((s) => s.previewRate);
   const setPreviewRate = useUI((s) => s.setPreviewRate);
@@ -108,9 +111,16 @@ export function Preview() {
     return () => window.removeEventListener('keydown', onKey);
   }, [moreOpen]);
   const [box, setBox] = useState({ w: 0, h: 0 });
+  const [dpr, setDpr] = useState(() => (typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1));
   const [full, setFull] = useState(false);
   const [capturing, setCapturing] = useState(false);
   const [demoBusy, setDemoBusy] = useState<null | 'showcase' | 'minimal'>(null);
+  const [debugOn, setDebugOn] = useState(false);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'F9') { e.preventDefault(); setDebugOn((v) => !v); } };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
   /** Drag-over highlight + click-to-pick import, so media can go straight onto
    *  the canvas even when the left panel is hidden. */
   const [dragOver, setDragOver] = useState(false);
@@ -199,14 +209,28 @@ export function Preview() {
   const { width, height, fps } = project.settings;
   const dur = projectDuration(project);
   const hasContent = project.clips.length > 0;
+  // ONE layout calculation. `box` is only a React trigger; the render effect
+  // re-measures the live container so a stale observer value can never leave
+  // the canvas at the wrong size after play/pause or a panel resize.
+  const layout = useMemo(
+    () => computePreviewLayout(box, { w: width, h: height }, zoom, dpr),
+    [box, width, height, zoom, dpr],
+  );
+  const { cssW: dispW, cssH: dispH, backingW, backingH, scrollable, fitScale, renderScale } = layout;
 
   useEffect(() => {
     const el = wrapRef.current;
     if (!el) return;
-    const ro = new ResizeObserver(() => setBox({ w: el.clientWidth, h: el.clientHeight }));
+    const measure = () => {
+      const next = { w: el.clientWidth, h: el.clientHeight };
+      setBox((prev) => (prev.w === next.w && prev.h === next.h ? prev : next));
+      setDpr(window.devicePixelRatio || 1);
+    };
+    const ro = new ResizeObserver(measure);
     ro.observe(el);
-    setBox({ w: el.clientWidth, h: el.clientHeight });
-    return () => ro.disconnect();
+    window.addEventListener('resize', measure);
+    measure();
+    return () => { ro.disconnect(); window.removeEventListener('resize', measure); };
   }, []);
 
   // Fullscreen API — real browser fullscreen on the preview pane.
@@ -245,9 +269,23 @@ export function Preview() {
 
   useEffect(() => {
     const canvas = canvasRef.current;
-    if (!canvas) return;
-    if (canvas.width !== width) canvas.width = width;
-    if (canvas.height !== height) canvas.height = height;
+    const wrap = wrapRef.current;
+    if (!canvas || !wrap) return;
+    // Read the REAL container on every draw, not just the observer's last
+    // report. This is the guard against the shrink-to-top-left state.
+    const live = computePreviewLayout(
+      { w: wrap.clientWidth, h: wrap.clientHeight },
+      { w: width, h: height }, zoom, dpr,
+    );
+    if (wrap.clientWidth !== box.w || wrap.clientHeight !== box.h) {
+      setBox({ w: wrap.clientWidth, h: wrap.clientHeight });
+    }
+    const parent = canvas.parentElement;
+    if (parent) { parent.style.width = `${live.cssW}px`; parent.style.height = `${live.cssH}px`; }
+    canvas.style.width = `${live.cssW}px`;
+    canvas.style.height = `${live.cssH}px`;
+    if (canvas.width !== live.backingW) canvas.width = live.backingW;
+    if (canvas.height !== live.backingH) canvas.height = live.backingH;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
     // Prefetch the exact source frame for every active layer before drawing —
@@ -277,7 +315,7 @@ export function Preview() {
     renderFrame(project, playhead, ctx, pool);
     if (safe) drawSafeZones(ctx, project);
     if (grid) drawThirdsGrid(ctx, project);
-  }, [project, playhead, frameTick, pool, width, height, safe, grid]);
+  }, [project, playhead, frameTick, pool, width, height, safe, grid, box, zoom, dpr]);
 
   // keep video elements aligned to the paused playhead
   useEffect(() => {
@@ -285,14 +323,6 @@ export function Preview() {
     const active = activeClips(project, playhead).map((c) => ({ clip: c, asset: getMedia(project, c.mediaId)! })).filter((x) => x.asset);
     pool.syncPlayback(active, playhead, false);
   }, [playhead, project, playing, pool]);
-
-  // Sizing: 'fit' scales the frame inside the pane; a numeric zoom is a fixed
-  // multiplier of the project resolution (pane scrolls when it overflows).
-  const fitScale = box.w && box.h ? Math.min((box.w - 24) / width, (box.h - 24) / height) : 0;
-  const scale = zoom === 'fit' ? fitScale : zoom;
-  const dispW = Math.max(0, Math.floor(width * scale));
-  const dispH = Math.max(0, Math.floor(height * scale));
-  const scrollable = zoom !== 'fit' && (dispW > box.w || dispH > box.h);
 
   const step = (dir: number) => {
     const s = useStore.getState();
@@ -356,7 +386,7 @@ export function Preview() {
   );
 
   return (
-    <div ref={rootRef} className="flex-1 min-h-0 flex flex-col bg-ink-950">
+    <div ref={rootRef} className="relative flex-1 min-h-0 flex flex-col bg-ink-950">
       <div
         ref={wrapRef}
         className={`flex-1 min-h-0 flex items-center justify-center relative overflow-hidden p-3 cf-aurora ${scrollable ? 'overflow-auto' : ''}`}
@@ -387,7 +417,7 @@ export function Preview() {
           onChange={(e) => { const files = Array.from(e.target.files ?? []); e.target.value = ''; void importDropped(files); }}
         />
         {hasContent ? (
-          <div className={`relative ${scrollable ? 'm-auto' : ''}`}>
+          <div className="relative m-auto shrink-0">
             {/* Hidden rail: dock icon in the gutter on desktop, INSIDE the
                 video box on phones (the 12px gutter clips an outside icon). */}
             {!railVisible && (
@@ -404,8 +434,8 @@ export function Preview() {
               className="relative shadow-panel rounded-md overflow-hidden ring-1 ring-line shrink-0"
               style={{ width: dispW, height: dispH }}
             >
-              <canvas ref={canvasRef} className="block w-full h-full" style={{ imageRendering: 'auto' }} />
-              {tool === 'crop' ? <CropOverlay scale={scale} /> : <OverlayEditor scale={scale} />}
+              <canvas ref={canvasRef} className="block" style={{ width: dispW, height: dispH, imageRendering: 'auto' }} />
+              {tool === 'crop' ? <CropOverlay scale={renderScale * dpr} /> : <OverlayEditor scale={renderScale * dpr} />}
               {tool !== 'crop' && device !== 'phone' && <DrawBar />}
             </div>
             {/* Phone: the drawing tools live in the preview gutter, not inside
@@ -475,7 +505,7 @@ export function Preview() {
             )}
           </div>
           <div className="flex items-center font-mono text-[11px] sm:text-xs text-paper-dim ml-1 sm:ml-2 tabular-nums whitespace-nowrap">
-            <TimecodeInput value={playhead} fps={fps || 30} onSeek={(t) => { const s = useStore.getState(); s.pause(); s.setPlayhead(Math.max(0, Math.min(dur, t))); }} />
+            <TimecodeInput value={playhead} fps={fps || 30} playing={playing} onSeek={(t) => { const s = useStore.getState(); s.pause(); s.setPlayhead(Math.max(0, Math.min(dur, t))); }} />
             <span className="text-paper-faint"> / {timecode(dur, fps || 30)}</span>
           </div>
           <div className="flex-1" />
@@ -592,6 +622,31 @@ export function Preview() {
           </>
         )}
       </div>
+      {debugOn && (() => {
+        const c = canvasRef.current, w = wrapRef.current;
+        const cr = c?.getBoundingClientRect(), pr = c?.parentElement?.getBoundingClientRect();
+        const active = activeClips(project, playhead).filter((x) => x.kind === 'media');
+        const layers = active.map((x) => {
+          const a = getMedia(project, x.mediaId ?? ''), sz = pool.size(x.mediaId ?? '');
+          const tr = resolvedTransform(x, playhead - x.start);
+          const sw = sz?.width || a?.width || width, sh = sz?.height || a?.height || height;
+          const cw = sw * (1 - tr.cropL - tr.cropR), ch = sh * (1 - tr.cropT - tr.cropB);
+          const s = x.fit === 'fill' ? null : x.fit === 'contain' ? Math.min(width / cw, height / ch) : Math.max(width / cw, height / ch);
+          const dw = s == null ? width * tr.scale : cw * s * tr.scale;
+          const dh = s == null ? height * tr.scale : ch * s * tr.scale;
+          return `${x.id.slice(-4)} fit=${x.fit} src=${sourceTimeOf(x, playhead).toFixed(2)} xy=${tr.x.toFixed(0)},${tr.y.toFixed(0)} s=${tr.scale.toFixed(2)} draw=${dw.toFixed(0)}x${dh.toFixed(0)} media=${sw}x${sh}`;
+        });
+        return (
+          <div className="pointer-events-none absolute left-2 top-2 z-50 max-w-[min(760px,calc(100%-1rem))] rounded-lg border border-heat/40 bg-ink-950/95 p-2 font-mono text-[9px] leading-tight text-paper-dim shadow-panel">
+            <div className="font-bold text-heat">F9 DEBUG</div>
+            <div>wrap={w?.clientWidth}x{w?.clientHeight} canvasCSS={cr?.width.toFixed(1)}x{cr?.height.toFixed(1)} at {cr?.left.toFixed(0)},{cr?.top.toFixed(0)} parent={pr?.width.toFixed(1)}x{pr?.height.toFixed(1)} parentStyle={c?.parentElement?.getAttribute('style')}</div>
+            <div>backing={c?.width}x{c?.height} dpr={devicePixelRatio} fitScale={box.w && box.h ? Math.min((box.w - 24) / width, (box.h - 24) / height).toFixed(3) : '0'} disp={dispW}x{dispH} zoom={String(zoom)} renderS={c && width ? (c.width / width).toFixed(3) : '0'}</div>
+            <div>project={width}x{height} playing={String(playing)} playhead={playhead.toFixed(3)} dur={dur.toFixed(3)} clock={clockSource}</div>
+            {layers.map((l) => <div key={l}>{l}</div>)}
+            {pool.debugEntries().map((v) => <div key={v.key}>{v.key.slice(-8)} {v.vw}x{v.vh} t={v.t} {v.paused ? 'PAUSED' : 'PLAY'} r={v.ready} seek={v.seeking}</div>)}
+          </div>
+        );
+      })()}
     </div>
   );
 }

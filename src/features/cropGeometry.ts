@@ -6,6 +6,9 @@
  * mapping in one tested place prevents the box from drifting away from the
  * pixels that actually reach the export.
  */
+import { computeLayerRect } from '../../engine/previewLayout';
+import { defaultTransform } from '../../engine/types';
+
 export type FitMode = 'cover' | 'contain' | 'fill';
 
 export interface Framing {
@@ -19,11 +22,8 @@ export interface Framing {
 
 /** Match engine/render.ts drawMediaLayer's fit calculation exactly. */
 export function fitFraming(fit: FitMode, sw: number, sh: number, W: number, H: number): Framing {
-  const baseX = sw > 0 ? W / sw : 1;
-  const baseY = sh > 0 ? H / sh : 1;
-  const fsX = fit === 'fill' ? baseX : fit === 'contain' ? Math.min(baseX, baseY) : Math.max(baseX, baseY);
-  const fsY = fit === 'fill' ? baseY : fsX;
-  return { fsX, fsY, ox: (W - sw * fsX) / 2, oy: (H - sh * fsY) / 2 };
+  const r = computeLayerRect({ w: sw, h: sh }, { w: W, h: H }, defaultTransform(), fit);
+  return { fsX: r.scaleX, fsY: r.scaleY, ox: (W - r.cw * r.scaleX) / 2, oy: (H - r.ch * r.scaleY) / 2 };
 }
 
 /** Project pixel → source pixel. */

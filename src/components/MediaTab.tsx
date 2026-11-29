@@ -4,6 +4,7 @@ import { useStore } from '../state/store';
 import { useUI } from '../state/ui';
 import { projectDuration, uid, type MediaAsset, type GeneratorSpec, type Action } from '../../engine';
 import { resolveFreeStart } from '../features/timelinePlacement';
+import { formatDuration } from '../features/timeFormat';
 
 /** MIME type shared with the Timeline drop zone. */
 export const FALCONCUT_MIME = 'application/x-falconcut';
@@ -231,7 +232,8 @@ export function MediaTab() {
                   <span className="absolute top-1 left-1 text-[8px] font-bold uppercase tracking-wider px-1 rounded bg-ink-950/70 text-paper-dim pointer-events-none">{m.type}</span>
                   {/* duration badge */}
                   {m.duration > 0 && (
-                    <span className="absolute bottom-1 right-1 text-[9px] font-mono px-1 rounded bg-ink-950/70 text-paper pointer-events-none">{m.duration.toFixed(1)}s</span>
+                    <span className="absolute bottom-1 right-1 text-[9px] font-mono px-1 rounded bg-ink-950/70 text-paper pointer-events-none"
+                      title={`${m.duration.toFixed(2)} seconds of source media`}>{formatDuration(m.duration)}</span>
                   )}
                   {ma && <span className="absolute top-1 right-1 text-[9px] text-heat-green pointer-events-none" title={ma.flags.join('\n') || 'Analyzed'}>✓</span>}
                 </div>
