@@ -383,6 +383,10 @@ export interface Track {
    * plain click = exclusive (only that track). Kdenlive mixer semantics. */
   soloMode?: 'exclusive' | 'additive';
   height?: number;
+  /** Layout lock: every media clip on this track uses ONE shared transform,
+   *  crop and fit mode. No keyframes, transitions or per-clip drift can change
+   *  its geometry during preview, seek or export. Unlock to edit freely. */
+  layoutLocked?: boolean;
 }
 
 export interface Marker {

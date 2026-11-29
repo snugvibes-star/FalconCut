@@ -382,7 +382,7 @@ export const useStore = create<State>()((set, get) => {
       const before = get().project;
       const locks = source === 'ai' ? get().lockedIds() : new Set<string>();
       const protectedClips = before.clips.filter((c) => c.locked || locks.has(c.id) || before.tracks.find((t) => t.id === c.trackId)?.locked);
-      const unlocking = source === 'human' && actions.every((a) => a.type === 'set_track' || (a.type === 'set_clip_props' && Object.keys(a.patch).every((k) => k === 'locked')));
+      const unlocking = source === 'human' && actions.every((a) => a.type === 'set_track' || a.type === 'lock_layout' || (a.type === 'set_clip_props' && Object.keys(a.patch).every((k) => k === 'locked')));
       // Lock means no adding/removing/moving clips on that track and no
       // structural deletion of the track itself (Kdenlive semantics).
       const lockedTracks = new Set(before.tracks.filter((t) => t.locked).map((t) => t.id));

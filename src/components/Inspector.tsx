@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { Plus, Trash2, Diamond, Lock, Unlock, Sparkles, RotateCcw, X, Palette } from 'lucide-react';
+import { Plus, Trash2, Diamond, Lock, Unlock, Sparkles, RotateCcw, X, Palette, Pin } from 'lucide-react';
 import { useStore } from '../state/store';
 import { useUI } from '../state/ui';
 import { MaskPolygonEditor, type MaskPoint } from './MaskPolygonEditor';
@@ -364,7 +364,30 @@ export function Inspector() {
         <button className="icon-btn" onClick={() => set([{ type: 'set_clip_props', clipId: id, patch: { locked: !clip.locked } }], 'Lock clip')} title="Lock clip">
           {clip.locked ? <Lock size={14} className="text-heat-amber" /> : <Unlock size={14} />}
         </button>
+        {clip.kind === 'media' && (() => {
+          const tr = project.tracks.find((t) => t.id === clip.trackId);
+          if (!tr || tr.kind !== 'video') return null;
+          return (
+            <button
+              className={`icon-btn ${tr.layoutLocked ? 'text-signal' : ''}`}
+              onClick={() => set([{ type: 'lock_layout', trackId: tr.id, locked: !tr.layoutLocked, clipId: tr.layoutLocked ? undefined : id }], tr.layoutLocked ? 'Unlock layout' : 'Lock layout')}
+              title={tr.layoutLocked
+                ? 'Layout locked — this track’s position, scale and crop are fixed across every clip and keyframes/transitions are ignored. Click to unlock.'
+                : 'Lock layout — every clip on this track will share this clip’s position, scale and crop'}
+              aria-label={tr.layoutLocked ? 'Unlock layout' : 'Lock layout'}
+              aria-pressed={!!tr.layoutLocked}
+            >
+              <Pin size={14} />
+            </button>
+          );
+        })()}
       </div>
+
+      {project.tracks.find((t) => t.id === clip.trackId)?.layoutLocked && (
+        <p className="px-3 py-1.5 text-[10px] leading-snug text-signal border-b border-signal/20 bg-signal/5">
+          Layout locked on this track — transform edits apply to every clip; keyframes and geometric transitions are ignored.
+        </p>
+      )}
 
       <div className="border-b border-line px-1.5 py-1 flex gap-0.5 overflow-x-auto">
         {TABS.filter((t) => relevantTabs.includes(t.id)).map((t) => (

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
   Undo2, Redo2, Wand2, Plug, Download, Settings, FolderOpen, Plus, Command, Bot, Check, Loader2,
-  PanelLeft, PanelRight, MoreVertical, Sparkles, MonitorDown,
+  PanelLeft, PanelRight, MoreVertical, Sparkles, MonitorDown, Pin,
 } from 'lucide-react';
 import { useStore } from '../state/store';
 import { useUI, type Workspace } from '../state/ui';
@@ -99,6 +99,21 @@ export function TopBar({ leftOpen, rightOpen, onToggleLeft, onToggleRight }: Top
   const openDialog = (d: Parameters<typeof ui.open>[0]) => {
     setMoreOpen(false);
     ui.open(d);
+  };
+
+  /** Pin one fixed layout to every video track that has media. This is the
+   *  single-click fix for a stacked layout drifting between split clips. */
+  const lockAllLayouts = () => {
+    const st = useStore.getState();
+    const tracks = st.project.tracks.filter((t) => t.kind === 'video'
+      && st.project.clips.some((c) => c.trackId === t.id && c.kind === 'media')
+      && !t.layoutLocked);
+    if (!tracks.length) {
+      ui.toast('Every video track is already layout-locked.', 'info');
+      return;
+    }
+    st.commit(tracks.map((t) => ({ type: 'lock_layout' as const, trackId: t.id, locked: true })), 'Lock all layouts');
+    ui.toast(`Layout pinned on ${tracks.length} video track${tracks.length === 1 ? '' : 's'} — position, scale and crop are now fixed across the whole timeline.`, 'success');
   };
 
   const savedAt = lastSaved ? new Date(lastSaved) : null;
@@ -221,6 +236,9 @@ export function TopBar({ leftOpen, rightOpen, onToggleLeft, onToggleRight }: Top
               </button>
               <button className="cf-menu-item" onClick={() => openDialog('aiControl')}>
                 <Bot size={15} /> AI Control Center
+              </button>
+              <button className="cf-menu-item" onClick={() => { setMoreOpen(false); lockAllLayouts(); }}>
+                <Pin size={15} /> Lock layout on all video tracks
               </button>
               <button className="cf-menu-item" onClick={() => void installApp()}>
                 <MonitorDown size={15} /> {installed ? 'Installed — how to re-add the icon' : 'Install app'}
@@ -345,6 +363,11 @@ export function TopBar({ leftOpen, rightOpen, onToggleLeft, onToggleRight }: Top
       <button className="btn-signal" onClick={autoEdit} disabled={busy} title="One-click professional edit using the active style pack (no AI key needed)">
         {busy ? <Loader2 size={15} className="animate-spin" /> : <Wand2 size={15} />}
         <span className="hidden lg:block">Auto edit</span>
+      </button>
+
+      <button className="btn-ghost" onClick={lockAllLayouts}
+        title="Lock layout — pin one fixed position, scale and crop to every clip on every video track. Preview and export agree, and play/pause can never change it.">
+        <Pin size={15} /><span className="hidden lg:block">Lock layout</span>
       </button>
 
       <button

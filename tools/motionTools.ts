@@ -88,6 +88,9 @@ export function reframe(ctx: ToolContext, params: { aspect: Aspect }): ToolResul
   let followed = 0;
   for (const clip of p.clips) {
     if (clip.kind !== 'media') continue;
+    // A pinned layout is never re-framed: face-follow keyframes and a forced
+    // `cover` fit are exactly what make a stacked layout drift over time.
+    if (p.tracks.find((t) => t.id === clip.trackId)?.layoutLocked) continue;
     const asset = getMedia(p, clip.mediaId);
     if (!asset || asset.type !== 'video') continue;
     actions.push({ type: 'set_clip_props', clipId: clip.id, patch: { fit: 'cover' } });
@@ -142,6 +145,7 @@ export function addTransitions(ctx: ToolContext, params: { style?: string } = {}
   let added = 0;
   const videoTracks = p.tracks.filter((t) => t.kind === 'video');
   for (const track of videoTracks) {
+    if (track.layoutLocked) continue; // no animated transitions on a pinned track
     const clips = p.clips.filter((c) => c.trackId === track.id && c.kind === 'media').sort((a, b) => a.start - b.start);
     for (let i = 1; i < clips.length && added < maxCount; i++) {
       const prev = clips[i - 1], cur = clips[i];

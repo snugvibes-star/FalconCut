@@ -22,8 +22,11 @@ export type Action =
   | { type: 'remove_media'; mediaId: string }
   | { type: 'add_track'; track: Partial<Track> & { kind: Track['kind'] }; index?: number }
   | { type: 'remove_track'; trackId: string }
-  | { type: 'set_track'; trackId: string; patch: Partial<Pick<Track, 'name' | 'locked' | 'muted' | 'hidden' | 'solo' | 'soloMode' | 'volume' | 'height'>> }
+  | { type: 'set_track'; trackId: string; patch: Partial<Pick<Track, 'name' | 'locked' | 'muted' | 'hidden' | 'solo' | 'soloMode' | 'volume' | 'height' | 'layoutLocked'>> }
   | { type: 'move_track'; trackId: string; toIndex: number }
+  /** Pin one fixed transform/crop/fit to EVERY media clip on a track and
+   *  remove the animated geometry that makes a stacked layout drift. */
+  | { type: 'lock_layout'; trackId: string; locked: boolean; clipId?: string }
   | { type: 'add_clip'; clip: Partial<Clip> & { trackId: string; start: number; duration: number }; ripple?: boolean; mode?: PlacementMode; /** unique seed so repeated copies never collide on the same generated id */ nonce?: string }
   | { type: 'remove_clip'; clipId: string; ripple?: boolean }
   | { type: 'split_clip'; clipId: string; time: number }
@@ -80,8 +83,9 @@ export const ACTION_SCHEMA: Record<Action['type'], string> = {
   remove_media: 'Remove a media asset and every clip that uses it. Params: mediaId.',
   add_track: 'Add a timeline track. kind: video | audio | text. Higher video tracks draw on top.',
   remove_track: 'Delete a track and all clips on it.',
-  set_track: 'Change track name/locked/muted/hidden.',
+  set_track: 'Change track name/locked/muted/hidden/layoutLocked.',
   move_track: 'Move a track up or down in the track order.',
+  lock_layout: 'Pin one fixed position/scale/crop/fit to every media clip on a track. locked=true captures the reference clip (or the clipId you pass) and clears transform keyframes and transitions so playback can never change the layout. locked=false releases the pin.',
   add_clip: 'Place media on a track. start/duration are timeline seconds, inPoint is where to start inside the source file. ripple: true inserts instead of overwriting (following clips shift right).',
   remove_clip: 'Delete a clip. ripple=true also closes the gap on its track.',
   split_clip: 'Cut one clip into two at a timeline time. Both halves keep playing the same source.',
@@ -160,6 +164,13 @@ function placeClip(p: Project, c: Clip, mode?: PlacementMode): void {
       o.duration = Math.max(0.04, o.duration - cut);
     }
   }
+}
+
+/** Clips that must move together because their track layout is pinned. */
+function lockedPeers(p: Project, c: Clip): Clip[] {
+  const t = p.tracks.find((x) => x.id === c.trackId);
+  if (!t?.layoutLocked || c.kind !== 'media') return [];
+  return p.clips.filter((x) => x.trackId === t.id && x.kind === 'media');
 }
 
 function normalizeClip(p: Project, partial: Partial<Clip> & { trackId: string; start: number; duration: number }, mode?: PlacementMode): Clip {
@@ -341,6 +352,30 @@ export function applyAction(project: Project, action: Action): Project {
         if (t) Object.assign(t, action.patch);
         break;
       }
+      case 'lock_layout': {
+        const t = p.tracks.find((x) => x.id === action.trackId);
+        if (!t || t.kind !== 'video') break;
+        t.layoutLocked = action.locked;
+        if (!action.locked) break;
+        const media = p.clips
+          .filter((c) => c.trackId === t.id && c.kind === 'media')
+          .sort((a, b) => a.start - b.start);
+        if (!media.length) break;
+        // Capture ONE layout and write it to every split on the track. Split
+        // halves, region extracts and face-follow keyframes then can no longer
+        // make the picture drift between timeline positions.
+        const ref = (action.clipId && media.find((c) => c.id === action.clipId)) || media[0];
+        const transform = JSON.parse(JSON.stringify(ref.transform)) as Transform;
+        const fit = ref.fit;
+        for (const c of media) {
+          c.transform = JSON.parse(JSON.stringify(transform)) as Transform;
+          c.fit = fit;
+          c.keyframes = c.keyframes.filter((k) => !k.path.startsWith('transform.'));
+          c.transitionIn = undefined;
+          c.transitionOut = undefined;
+        }
+        break;
+      }
       case 'move_track': {
         // Reorder tracks (z-order + track header order). Clips follow their
         // track id, so nothing else has to move.
@@ -360,6 +395,16 @@ export function applyAction(project: Project, action: Action): Project {
         const mode = action.mode ?? (action.ripple ? 'insert' : undefined);
         const created = normalizeClip(p, action.clip, mode);
         p.clips.push(created);
+        // A clip added to a pinned track inherits the shared layout, or the
+        // first frame after a cut would silently look different.
+        const t = p.tracks.find((x) => x.id === created.trackId);
+        if (t?.layoutLocked && created.kind === 'media') {
+          const ref = p.clips.find((x) => x.trackId === t.id && x.kind === 'media' && x.id !== created.id);
+          if (ref) {
+            created.transform = JSON.parse(JSON.stringify(ref.transform)) as Transform;
+            created.fit = ref.fit;
+          }
+        }
         if (mode) placeClip(p, created, mode);
         break;
       }
@@ -505,13 +550,21 @@ export function applyAction(project: Project, action: Action): Project {
       }
       case 'set_transform': {
         const c = clip(action.clipId);
-        if (c) Object.assign(c.transform, action.patch);
+        if (!c) break;
+        const peers = lockedPeers(p, c);
+        // One edit updates the whole pinned layout, not just the clicked split.
+        for (const target of peers.length ? peers : [c]) Object.assign(target.transform, action.patch);
         break;
       }
       case 'set_clip_props': {
         const c = clip(action.clipId);
         if (!c) break;
         const patch = { ...action.patch };
+        const peers = lockedPeers(p, c);
+        if (peers.length && 'fit' in patch) {
+          for (const target of peers) target.fit = patch.fit!;
+          delete patch.fit;
+        }
         // An AI/tool action can supply a stale or fabricated track id. An
         // invalid id would make preview silent and abort export, so drop it.
         if ('audioTrackId' in patch && patch.audioTrackId != null) {
@@ -568,7 +621,7 @@ export function applyAction(project: Project, action: Action): Project {
       }
       case 'add_keyframe': {
         const c = clip(action.clipId);
-        if (!c) break;
+        if (!c || lockedPeers(p, c).length) break; // pinned layout has no animated geometry
         const existing = c.keyframes.find((k) => k.path === action.path && Math.abs(k.time - action.time) < 0.005);
         if (existing) { existing.value = action.value; existing.easing = action.easing ?? existing.easing; }
         else c.keyframes.push({ id: detUid('kf'), path: action.path, time: clamp(action.time, 0, c.duration), value: action.value, easing: action.easing ?? 'easeInOut' });
@@ -576,6 +629,7 @@ export function applyAction(project: Project, action: Action): Project {
       }
       case 'update_keyframe': {
         const c = clip(action.clipId);
+        if (c && lockedPeers(p, c).length) break;
         const k = c?.keyframes.find((x) => x.id === action.keyframeId);
         if (k) {
           if (action.time != null) k.time = Math.max(0, action.time);
@@ -586,12 +640,12 @@ export function applyAction(project: Project, action: Action): Project {
       }
       case 'remove_keyframe': {
         const c = clip(action.clipId);
-        if (c) c.keyframes = c.keyframes.filter((k) => k.id !== action.keyframeId);
+        if (c && !lockedPeers(p, c).length) c.keyframes = c.keyframes.filter((k) => k.id !== action.keyframeId);
         break;
       }
       case 'clear_keyframes': {
         const c = clip(action.clipId);
-        if (c) c.keyframes = action.path ? c.keyframes.filter((k) => k.path !== action.path) : [];
+        if (c) c.keyframes = lockedPeers(p, c).length ? [] : (action.path ? c.keyframes.filter((k) => k.path !== action.path) : []);
         break;
       }
       case 'add_text': {
@@ -643,7 +697,8 @@ export function applyAction(project: Project, action: Action): Project {
       }
       case 'set_transition': {
         const c = clip(action.clipId);
-        if (!c) break;
+        // Transitions animate scale/position; a pinned track must never move.
+        if (!c || lockedPeers(p, c).length) break;
         if (action.edge === 'in') c.transitionIn = action.transition;
         else c.transitionOut = action.transition;
         break;

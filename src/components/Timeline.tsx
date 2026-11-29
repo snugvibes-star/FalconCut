@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Scissors, Trash2, ZoomIn, ZoomOut, Magnet, Lock, Unlock, Volume2, VolumeX, Eye, EyeOff, Plus, Flag, ChevronsRightLeft, Headphones, ChevronUp, ChevronDown, ArrowLeft, ArrowRight } from 'lucide-react';
+import { Pin, Scissors, Trash2, ZoomIn, ZoomOut, Magnet, Lock, Unlock, Volume2, VolumeX, Eye, EyeOff, Plus, Flag, ChevronsRightLeft, Headphones, ChevronUp, ChevronDown, ArrowLeft, ArrowRight } from 'lucide-react';
 import { useStore } from '../state/store';
 import { useUI } from '../state/ui';
 import { useDeviceClass } from '../hooks/useDeviceClass';
@@ -1117,6 +1117,29 @@ export function Timeline() {
                     <button className="cf-track-btn icon-btn p-0.5" onClick={() => useStore.getState().commit([{ type: 'set_track', trackId: track.id, patch: { locked: !track.locked } }], 'Toggle lock')} title="Lock track">
                       {track.locked ? <Lock size={11} className="text-heat-amber" /> : <Unlock size={11} />}
                     </button>
+                    {/* Phones keep the header compact; the same control lives
+                        in the Inspector and the TopBar “more” menu. */}
+                    {track.kind === 'video' && device !== 'phone' && (
+                      <button
+                        className={`cf-track-btn icon-btn p-0.5 ${track.layoutLocked ? 'text-signal' : ''}`}
+                        onClick={() => {
+                          const st = useStore.getState();
+                          const hasMedia = st.project.clips.some((c) => c.trackId === track.id && c.kind === 'media');
+                          if (!track.layoutLocked && !hasMedia) { ui.toast('Add a clip to this track before pinning its layout.', 'info'); return; }
+                          st.commit([{ type: 'lock_layout', trackId: track.id, locked: !track.layoutLocked }], track.layoutLocked ? 'Unlock layout' : 'Lock layout');
+                          ui.toast(track.layoutLocked
+                            ? 'Layout unlocked — clips can be edited individually again.'
+                            : `Layout pinned on ${track.name} — every clip now shares one fixed position, scale and crop.`, 'success');
+                        }}
+                        title={track.layoutLocked
+                          ? 'Layout locked — every clip shares this track’s fixed position, scale and crop. Click to unlock.'
+                          : 'Lock layout — pin one fixed position, scale and crop to every clip on this track'}
+                        aria-label={track.layoutLocked ? 'Unlock layout' : 'Lock layout'}
+                        aria-pressed={!!track.layoutLocked}
+                      >
+                        <Pin size={11} />
+                      </button>
+                    )}
                     {track.kind !== 'text' && (
                       <button className="cf-track-btn icon-btn p-0.5" onClick={() => useStore.getState().commit([{ type: 'set_track', trackId: track.id, patch: { muted: !track.muted } }], 'Toggle mute')} title="Mute track">
                         {track.muted ? <VolumeX size={11} className="text-heat" /> : <Volume2 size={11} />}
