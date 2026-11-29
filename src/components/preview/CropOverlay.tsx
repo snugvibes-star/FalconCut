@@ -18,7 +18,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { useStore } from '../../state/store';
 import { useUI } from '../../state/ui';
-import { defaultTransform, getMedia, sourceTimeOf, uid, type Action, type Clip } from '../../../engine';
+import { defaultTransform, getMedia, sourceTimeOf, uid, type Action, type Clip, type MediaAsset } from '../../../engine';
+import { getBlob, putBlob } from '../../state/persistence';
+import { bakeClipCrop } from '../../features/cropBake';
 
 interface Rect { x: number; y: number; w: number; h: number } // source pixels
 type Handle = 'l' | 'r' | 't' | 'b' | 'tl' | 'tr' | 'bl' | 'br';
@@ -49,6 +51,9 @@ export function CropOverlay({ scale }: { scale: number }) {
   const dragRef = useRef<Drag | null>(null);
   const rectRef = useRef<Rect | null>(null);
   const [rect, setRect] = useState<Rect | null>(null);
+  const [baking, setBaking] = useState(false);
+  const [bakeProgress, setBakeProgress] = useState(0);
+  const bakeAbort = useRef<AbortController | null>(null);
 
   const clip: Clip | undefined = selection[0] ? project.clips.find((c) => c.id === selection[0]) : undefined;
   const asset = clip && clip.kind === 'media' ? getMedia(project, clip.mediaId) : undefined;
@@ -236,6 +241,63 @@ export function CropOverlay({ scale }: { scale: number }) {
     redraw();
   };
 
+  /** Bake: re-encode ONLY the region into a new asset, keep the original. */
+  const bakeCrop = async () => {
+    if (baking) { bakeAbort.current?.abort(); return; }
+    if (!clip || !asset || !size || !rect) return;
+    const ctrl = new AbortController();
+    bakeAbort.current = ctrl;
+    setBaking(true);
+    setBakeProgress(0);
+    try {
+      const p = useStore.getState().project;
+      const result = await bakeClipCrop(p, clip, getBlob, (pr) => setBakeProgress(pr.pct), ctrl.signal);
+      const id = uid('media');
+      const blobKey = `media_${id}`;
+      await putBlob(blobKey, result.blob);
+      const fresh: MediaAsset = {
+        id, name: `${asset.name} · cropped`, type: 'video',
+        duration: result.duration, width: result.width, height: result.height,
+        hasAudio: result.hasAudio, mime: result.container === 'mp4' ? 'video/mp4' : 'video/webm',
+        size: result.blob.size, source: 'file', blobKey,
+      };
+      await useStore.getState().pool.register(fresh, result.blob);
+      const newId = uid('clip');
+      const actions: Action[] = [
+        { type: 'add_media', asset: fresh },
+        { type: 'remove_clip', clipId: clip.id, ripple: false },
+        // A linked A/V pair would otherwise keep playing the original audio
+        // on top of the audio baked into the new file.
+        ...(clip.groupId
+          ? p.clips.filter((c) => c.groupId === clip.groupId && c.id !== clip.id)
+            .map((c) => ({ type: 'remove_clip' as const, clipId: c.id, ripple: false }))
+          : []),
+        {
+          type: 'add_clip',
+          clip: {
+            id: newId, trackId: clip.trackId, mediaId: id,
+            start: clip.start, duration: Math.min(clip.duration, result.duration), inPoint: 0,
+            name: `${clip.name || asset.name} · cropped`, fit: 'contain',
+          },
+        },
+      ];
+      useStore.getState().commit(actions, 'Bake crop into new media', 'human');
+      useStore.getState().select([newId]);
+      useUI.getState().toast(
+        `Baked crop: the new file contains only the selected region (${result.width}×${result.height}, ${result.container.toUpperCase()}). Your original media is untouched.`,
+        'success',
+      );
+      useUI.getState().setDrawTool('select');
+    } catch (e) {
+      if ((e as Error).name === 'AbortError') useUI.getState().toast('Crop bake cancelled.', 'info');
+      else useUI.getState().toast(`Crop bake failed: ${(e as Error).message}`, 'error');
+    } finally {
+      setBaking(false);
+      setBakeProgress(0);
+      bakeAbort.current = null;
+    }
+  };
+
   const applyCrop = () => {
     if (!clip || !size || !rect) return;
     useStore.getState().commit([{ type: 'set_transform', clipId: clip.id, patch: patchFromRect(rect) }], 'Apply region crop', 'human');
@@ -313,9 +375,22 @@ export function CropOverlay({ scale }: { scale: number }) {
             onClick={() => setAspectPreset(ratio)} title={`Crop to ${label} aspect around the current region`}>{label}</button>
         ))}
       </div>
+      {baking && (
+        <div className="pointer-events-none absolute bottom-[92px] left-1/2 z-30 w-[min(320px,90%)] -translate-x-1/2 rounded-md border border-line bg-ink-950/95 px-2 py-1.5 text-center text-[10px] text-paper-dim shadow-panel">
+          Baking the cropped region… {Math.round(bakeProgress * 100)}%
+          <div className="mt-1 h-1 overflow-hidden rounded bg-ink-750">
+            <div className="h-full bg-signal transition-[width]" style={{ width: `${Math.round(bakeProgress * 100)}%` }} />
+          </div>
+        </div>
+      )}
       <div className="absolute bottom-1.5 left-1/2 z-20 flex max-w-[calc(100%-0.75rem)] -translate-x-1/2 flex-wrap items-center justify-center gap-1 rounded-lg border border-line bg-ink-950/90 px-1.5 py-1 shadow-panel">
-        <button className="btn-ghost px-2 py-1 text-[clamp(9px,2.2vw,11px)] leading-tight" onClick={applyCrop} disabled={!rect || !size} title="Crop the original clip (non-destructive)">Apply Crop</button>
-        <button className="btn-solid px-2 py-1 text-[clamp(9px,2.2vw,11px)] leading-tight" onClick={extractAsNewClip} disabled={!rect || !size} title="Create an independent clip containing only the selected region">Extract as New Clip</button>
+        <button className="btn-ghost px-2 py-1 text-[clamp(9px,2.2vw,11px)] leading-tight" onClick={applyCrop} disabled={!rect || !size || baking} title="Crop the original clip (non-destructive)">Apply Crop</button>
+        <button className="btn-ghost px-2 py-1 text-[clamp(9px,2.2vw,11px)] leading-tight" onClick={() => void bakeCrop()}
+          disabled={!rect || !size || (!baking && clip?.kind !== 'media')}
+          title={baking ? 'Cancel the crop bake' : 'Physically keep only this region: re-encodes the whole clip into a new file. The original stays untouched.'}>
+          {baking ? 'Cancel bake' : 'Bake crop to file'}
+        </button>
+        <button className="btn-solid px-2 py-1 text-[clamp(9px,2.2vw,11px)] leading-tight" onClick={extractAsNewClip} disabled={!rect || !size || baking} title="Create an independent clip containing only the selected region">Extract as New Clip</button>
       </div>
     </>
   );
