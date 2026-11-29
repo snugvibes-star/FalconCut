@@ -249,7 +249,7 @@ export interface TextData {
   source?: 'ai' | 'manual' | 'import';
 }
 
-export type MotifType = 'title-reveal' | 'lower-third' | 'bar-chart' | 'ring-progress' | 'count-up' | 'burst';
+export type MotifType = 'title-reveal' | 'lower-third' | 'bar-chart' | 'ring-progress' | 'count-up' | 'burst' | 'shape';
 
 export interface MotifData {
   type: MotifType;

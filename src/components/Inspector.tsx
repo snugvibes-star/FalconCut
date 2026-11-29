@@ -389,6 +389,43 @@ export function Inspector() {
         </p>
       )}
 
+      {clip.kind === 'motif' && clip.motif?.type === 'shape' && (() => {
+        const m = clip.motif!;
+        const n = (k: string, d: number) => typeof m.params[k] === 'number' ? m.params[k] as number : (parseFloat(String(m.params[k] ?? d)) || d);
+        const s = (k: string, d: string) => String(m.params[k] ?? d);
+        const patch = (p: Record<string, number | string>, label: string, key?: string) =>
+          set([{ type: 'set_motif', clipId: id, params: { ...m.params, ...p } }], label, key);
+        return (
+          <Section title="Shape overlay">
+            <label className="block">
+              <span className="label">Shape</span>
+              <select className="field py-1 text-xs" value={s('shape', 'rect')}
+                onChange={(e) => patch({ shape: e.target.value }, 'Change shape')}>
+                {['rect', 'ellipse', 'triangle', 'line', 'arrow'].map((v) => <option key={v} value={v}>{v[0].toUpperCase() + v.slice(1)}</option>)}
+              </select>
+            </label>
+            <div className="flex gap-2">
+              <label className="flex-1"><span className="label">Fill</span>
+                <input type="color" className="w-full h-7 rounded border border-line bg-ink-850 cursor-pointer"
+                  value={s('fill', '#4C9AFF')} onChange={(e) => patch({ fill: e.target.value }, 'Shape fill', `${id}:shapeFill`)} /></label>
+              <label className="flex-1"><span className="label">Outline</span>
+                <input type="color" className="w-full h-7 rounded border border-line bg-ink-850 cursor-pointer"
+                  value={s('stroke', '#FFFFFF')} onChange={(e) => patch({ stroke: e.target.value }, 'Shape outline', `${id}:shapeStroke`)} /></label>
+            </div>
+            <Slider label="Width" value={n('w', 0.42)} min={0.02} max={1} step={0.005}
+              fmt={(v) => `${(v * 100).toFixed(0)}%`} onChange={(v) => patch({ w: v }, 'Shape width', `${id}:shapeW`)} />
+            <Slider label="Height" value={n('h', 0.24)} min={0.02} max={1} step={0.005}
+              fmt={(v) => `${(v * 100).toFixed(0)}%`} onChange={(v) => patch({ h: v }, 'Shape height', `${id}:shapeH`)} />
+            <Slider label="Outline width" value={n('strokeWidth', 0)} min={0} max={30} step={1}
+              fmt={(v) => `${v.toFixed(0)}px`} onChange={(v) => patch({ strokeWidth: v }, 'Shape outline width', `${id}:shapeStrokeW`)} />
+            <Slider label="Corner radius" value={n('radius', 0.02)} min={0} max={0.5} step={0.005}
+              fmt={(v) => v.toFixed(3)} onChange={(v) => patch({ radius: v }, 'Shape corner radius', `${id}:shapeRadius`)} />
+            <Slider label="Opacity" value={n('opacity', 1)} min={0} max={1} step={0.01}
+              fmt={(v) => `${Math.round(v * 100)}%`} onChange={(v) => patch({ opacity: v }, 'Shape opacity', `${id}:shapeOpacity`)} />
+          </Section>
+        );
+      })()}
+
       <div className="border-b border-line px-1.5 py-1 flex gap-0.5 overflow-x-auto">
         {TABS.filter((t) => relevantTabs.includes(t.id)).map((t) => (
           <button key={t.id} onClick={() => setTab(t.id)} title={t.label}

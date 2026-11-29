@@ -16,6 +16,10 @@ export const MOTIF_DEFAULTS: Record<MotifData['type'], Record<string, number | s
   'ring-progress': { value: 78, label: 'COMPLETE', color: '#C6F24E', track: '#1C2336', x: 0.5, y: 0.5, size: 0.32, speed: 1 },
   'count-up': { from: 0, to: 10000, prefix: '', suffix: '+', label: 'users', color: '#FFFFFF', accent: '#C6F24E', x: 0.5, y: 0.5, size: 0.1, speed: 1 },
   burst: { text: 'NEW', color: '#0B0E16', accent: '#C6F24E', x: 0.5, y: 0.3, size: 0.12, speed: 1, rays: 12 },
+  shape: {
+    shape: 'rect', fill: '#4C9AFF', stroke: '#FFFFFF', strokeWidth: 0,
+    w: 0.42, h: 0.24, x: 0.5, y: 0.5, radius: 0.02, opacity: 1, speed: 1,
+  },
 };
 
 const num = (p: Record<string, number | string>, k: string, d: number) => (typeof p[k] === 'number' ? (p[k] as number) : parseFloat(String(p[k] ?? d)) || d);
@@ -184,6 +188,45 @@ export function drawMotif(ctx: Ctx2D, motif: MotifData, localT: number, duration
       ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
       ctx.globalAlpha *= pop;
       ctx.fillText(str(p, 'text', 'NEW'), 0, 0);
+      break;
+    }
+    case 'shape': {
+      // Native shape overlay: non-destructive, keyframeable like every other
+      // clip, and rendered by the same renderer preview and export share.
+      const kind = str(p, 'shape', 'rect');
+      const sw = Math.max(0, num(p, 'w', 0.42)) * W;
+      const sh = Math.max(0, num(p, 'h', 0.24)) * H;
+      const pop = ease('easeOutBack', Math.min(1, t / 0.4));
+      ctx.translate(x, y);
+      ctx.scale(pop, pop);
+      ctx.globalAlpha *= Math.max(0, Math.min(1, num(p, 'opacity', 1)));
+      ctx.lineWidth = Math.max(0, num(p, 'strokeWidth', 0));
+      ctx.strokeStyle = str(p, 'stroke', '#FFFFFF');
+      ctx.fillStyle = str(p, 'fill', '#4C9AFF');
+      ctx.beginPath();
+      if (kind === 'ellipse' || kind === 'circle') {
+        ctx.ellipse(0, 0, sw / 2, sh / 2, 0, 0, Math.PI * 2);
+      } else if (kind === 'triangle') {
+        ctx.moveTo(0, -sh / 2); ctx.lineTo(sw / 2, sh / 2); ctx.lineTo(-sw / 2, sh / 2); ctx.closePath();
+      } else if (kind === 'line' || kind === 'arrow') {
+        ctx.moveTo(-sw / 2, 0); ctx.lineTo(sw / 2, 0);
+      } else {
+        roundRect(ctx, -sw / 2, -sh / 2, sw, sh, Math.max(0, num(p, 'radius', 0.02)) * Math.min(sw, sh));
+      }
+      if (kind === 'line' || kind === 'arrow') {
+        ctx.strokeStyle = ctx.fillStyle;
+        ctx.lineWidth = Math.max(1, ctx.lineWidth || Math.max(2, sh * 0.08));
+        ctx.stroke();
+        if (kind === 'arrow') {
+          const a = Math.max(6, sh * 0.35);
+          ctx.beginPath();
+          ctx.moveTo(sw / 2, 0); ctx.lineTo(sw / 2 - a, -a * 0.7);
+          ctx.lineTo(sw / 2 - a, a * 0.7); ctx.closePath(); ctx.fill();
+        }
+      } else {
+        ctx.fill();
+        if (ctx.lineWidth > 0) ctx.stroke();
+      }
       break;
     }
   }

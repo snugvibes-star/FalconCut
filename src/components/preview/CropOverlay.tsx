@@ -215,6 +215,27 @@ export function CropOverlay({ scale }: { scale: number }) {
     cropB: +clamp((size!.height - (r.y + r.h)) / size!.height, 0, 0.95).toFixed(5),
   });
 
+  /** Crop aspect presets: one tap frames a centered region of a chosen shape. */
+  const setAspectPreset = (ratio: number | null) => {
+    if (!size) return;
+    const cur = rectRef.current ?? { x: 0, y: 0, w: size.width, h: size.height };
+    let next: Rect;
+    if (ratio == null) {
+      next = { x: 0, y: 0, w: size.width, h: size.height };
+    } else {
+      const cx = cur.x + cur.w / 2, cy = cur.y + cur.h / 2;
+      let w = size.width, h = w / ratio;
+      if (h > size.height) { h = size.height; w = h * ratio; }
+      next = {
+        x: clamp(cx - w / 2, 0, size.width - w),
+        y: clamp(cy - h / 2, 0, size.height - h),
+        w, h,
+      };
+    }
+    commitRect(clampRect(next, size.width, size.height));
+    redraw();
+  };
+
   const applyCrop = () => {
     if (!clip || !size || !rect) return;
     useStore.getState().commit([{ type: 'set_transform', clipId: clip.id, patch: patchFromRect(rect) }], 'Apply region crop', 'human');
@@ -282,6 +303,15 @@ export function CropOverlay({ scale }: { scale: number }) {
           </span>
         )}
         <span className="ml-1 hidden min-[500px]:inline">drag the box or its handles</span>
+      </div>
+      <div className="pointer-events-auto absolute bottom-[54px] left-1/2 z-20 flex max-w-[calc(100%-0.75rem)] -translate-x-1/2 flex-wrap items-center justify-center gap-1 rounded-lg border border-line bg-ink-950/90 px-1.5 py-1 shadow-panel">
+        <span className="text-[9px] uppercase tracking-wide text-paper-faint">Crop</span>
+        {([
+          [null, 'Full'], [1, '1:1'], [9 / 16, '9:16'], [16 / 9, '16:9'], [4 / 5, '4:5'],
+        ] as const).map(([ratio, label]) => (
+          <button key={label} className="rounded px-1.5 py-0.5 text-[10px] text-paper-dim hover:bg-ink-750 hover:text-paper"
+            onClick={() => setAspectPreset(ratio)} title={`Crop to ${label} aspect around the current region`}>{label}</button>
+        ))}
       </div>
       <div className="absolute bottom-1.5 left-1/2 z-20 flex max-w-[calc(100%-0.75rem)] -translate-x-1/2 flex-wrap items-center justify-center gap-1 rounded-lg border border-line bg-ink-950/90 px-1.5 py-1 shadow-panel">
         <button className="btn-ghost px-2 py-1 text-[clamp(9px,2.2vw,11px)] leading-tight" onClick={applyCrop} disabled={!rect || !size} title="Crop the original clip (non-destructive)">Apply Crop</button>

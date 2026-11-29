@@ -1,6 +1,6 @@
 import { useRef } from 'react';
 import { ImagePlus, CircleSlash } from 'lucide-react';
-import { defaultTransform } from '../../../engine';
+import { defaultTransform, MOTIF_DEFAULTS } from '../../../engine';
 import { useStore } from '../../state/store';
 import { useUI } from '../../state/ui';
 import { commit, Section, Hint } from './shared';
@@ -31,6 +31,26 @@ export function StickersTab() {
       style: { fontSize: 0.12 },
     });
     commit(actions, `Add emoji ${emoji}`);
+  };
+
+  /** Native shape overlay: a real motif clip on the text track, editable in
+   *  the Inspector, keyframeable, and rendered identically in export. */
+  const addShape = (shape: string, label: string) => {
+    const p = useStore.getState().project;
+    const actions = [];
+    let tid = p.tracks.find((t) => t.kind === 'text' && !t.locked)?.id;
+    if (!tid) { tid = p.tracks.find((t) => t.kind === 'text')?.id; }
+    if (!tid) { actions.push({ type: 'add_track' as const, track: { kind: 'text' as const, name: 'Overlays' } }); tid = undefined; }
+    const params = { ...MOTIF_DEFAULTS.shape, shape };
+    actions.push({
+      type: 'add_motif' as const,
+      trackId: tid,
+      start: useStore.getState().playhead,
+      duration: 3,
+      motif: { type: 'shape' as const, params },
+    });
+    commit(actions, `Add ${label} overlay`);
+    ui.toast(`${label} overlay added at the playhead — edit fill, size and outline in Inspect.`, 'success');
   };
 
   const importImage = async (files: File[]) => {
@@ -72,6 +92,21 @@ export function StickersTab() {
           ))}
         </div>
         <p className="text-[11px] text-paper-faint">Adds a large emoji text clip (word-pop preset) at the playhead, or drop onto the timeline.</p>
+      </Section>
+
+      <Section title="Shape overlays">
+        <div className="grid grid-cols-3 gap-1.5">
+          {([
+            ['rect', 'Rectangle'], ['ellipse', 'Ellipse'], ['triangle', 'Triangle'],
+            ['line', 'Line'], ['arrow', 'Arrow'],
+          ] as const).map(([shape, label]) => (
+            <button key={shape} className="btn-solid justify-center px-1 py-1.5 text-[11px]"
+              onClick={() => addShape(shape, label)} title={`Add a ${label.toLowerCase()} overlay at the playhead`}>
+              {label}
+            </button>
+          ))}
+        </div>
+        <p className="text-[11px] text-paper-faint">Vector overlays stay sharp at any export size. Select the new clip to change fill, outline, size, position and animation.</p>
       </Section>
 
       <Section title="Image stickers">
