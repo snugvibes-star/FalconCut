@@ -140,11 +140,15 @@ export function OverlayEditor({ scale }: { scale: number }) {
   useEffect(() => { dragRef.current = null; guideRef.current = { v: false, h: false }; }, [draw.tool]);
 
   const W = project.settings.width, H = project.settings.height;
+  // `scale` is CSS px per project px for pointer hit-testing; the bitmap uses
+  // device pixels so handles stay crisp without shifting the hit coordinates.
+  const dpr = Math.max(1, typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1);
+  const bitmapScale = scale * dpr;
 
   const redraw = () => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const S = scale;
+    const S = bitmapScale;
     const dw = Math.max(1, Math.round(W * S)), dh = Math.max(1, Math.round(H * S));
     if (canvas.width !== dw) canvas.width = dw;
     if (canvas.height !== dh) canvas.height = dh;

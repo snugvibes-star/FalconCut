@@ -435,7 +435,7 @@ export function Preview() {
               style={{ width: dispW, height: dispH }}
             >
               <canvas ref={canvasRef} className="block" style={{ width: dispW, height: dispH, imageRendering: 'auto' }} />
-              {tool === 'crop' ? <CropOverlay scale={renderScale * dpr} /> : <OverlayEditor scale={renderScale * dpr} />}
+              {tool === 'crop' ? <CropOverlay scale={renderScale} /> : <OverlayEditor scale={renderScale} />}
               {tool !== 'crop' && device !== 'phone' && <DrawBar />}
             </div>
             {/* Phone: the drawing tools live in the preview gutter, not inside

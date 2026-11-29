@@ -30,7 +30,7 @@ type Drag =
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 
 function clampRect(r: Rect, sw: number, sh: number): Rect {
-  const minW = Math.max(8, sw * 0.04), minH = Math.max(8, sh * 0.04);
+  const minW = Math.max(8, sw * 0.01), minH = Math.max(8, sh * 0.01);
   let { x, y, w, h } = r;
   w = clamp(w, minW, sw);
   h = clamp(h, minH, sh);
@@ -58,6 +58,11 @@ export function CropOverlay({ scale }: { scale: number }) {
     : null;
 
   const W = project.settings.width, H = project.settings.height;
+  // `scale` is CSS pixels per project pixel (used for pointer hit-testing).
+  // The canvas bitmap needs the device-pixel ratio; drawing uses S, pointer
+  // mapping keeps using `scale` exactly as in the original crop workspace.
+  const dpr = Math.max(1, typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1);
+  const S = scale * dpr;
   const fs = size ? Math.min(W / size.width, H / size.height) : 1;
   const ox = size ? (W - size.width * fs) / 2 : 0;
   const oy = size ? (H - size.height * fs) / 2 : 0;
@@ -84,7 +89,7 @@ export function CropOverlay({ scale }: { scale: number }) {
   const redraw = () => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const dw = Math.max(1, Math.round(W * scale)), dh = Math.max(1, Math.round(H * scale));
+    const dw = Math.max(1, Math.round(W * S)), dh = Math.max(1, Math.round(H * S));
     if (canvas.width !== dw) canvas.width = dw;
     if (canvas.height !== dh) canvas.height = dh;
     const ctx = canvas.getContext('2d');
@@ -116,14 +121,14 @@ export function CropOverlay({ scale }: { scale: number }) {
     }
 
     const src = usable ? pool.frame(asset!.id, sourceTimeOf(clip!, playhead), clip!.id) : null;
-    const ix = ox * scale, iy = oy * scale, iw = size.width * fs * scale, ih = size.height * fs * scale;
+    const ix = ox * S, iy = oy * S, iw = size.width * fs * S, ih = size.height * fs * S;
     if (src) ctx.drawImage(src, ix, iy, iw, ih);
     else { ctx.strokeStyle = '#374151'; ctx.lineWidth = 1; ctx.strokeRect(ix, iy, iw, ih); }
 
     const r = rectRef.current;
     if (!r) return;
-    const rx = (ox + r.x * fs) * scale, ry = (oy + r.y * fs) * scale;
-    const rw = r.w * fs * scale, rh = r.h * fs * scale;
+    const rx = (ox + r.x * fs) * S, ry = (oy + r.y * fs) * S;
+    const rw = r.w * fs * S, rh = r.h * fs * S;
 
     ctx.fillStyle = 'rgba(3,4,7,0.72)';
     ctx.fillRect(ix, iy, iw, Math.max(0, ry - iy));
@@ -172,7 +177,11 @@ export function CropOverlay({ scale }: { scale: number }) {
     const ny = near(p.y, r.y) ? 't' : near(p.y, r.y + r.h) ? 'b' : null;
     if (nx && ny) { dragRef.current = { kind: 'handle', h: `${ny}${nx}` as Handle, start: p, orig: { ...r } }; return; }
     if (nx || ny) { dragRef.current = { kind: 'handle', h: (nx || ny) as Handle, start: p, orig: { ...r } }; return; }
-    if (p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h) {
+    // A full-frame "crop" cannot be moved anywhere (it is already clamped to
+    // the source bounds). Treat a drag inside it as drawing a NEW region, so
+    // the user is never stuck with an immovable rectangle.
+    const fullFrame = r.w >= size!.width * 0.995 && r.h >= size!.height * 0.995;
+    if (!fullFrame && p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h) {
       dragRef.current = { kind: 'move', start: p, orig: { ...r } };
       return;
     }
@@ -191,7 +200,7 @@ export function CropOverlay({ scale }: { scale: number }) {
     } else if (drag.kind === 'move') {
       next = { x: drag.orig.x + (p.x - drag.start.x), y: drag.orig.y + (p.y - drag.start.y), w: drag.orig.w, h: drag.orig.h };
     } else {
-      next = resizeHandle(drag.orig, drag.h, p);
+      next = resizeHandle(drag.orig, drag.h, p, size.width, size.height);
     }
     commitRect(clampRect(next, size.width, size.height));
     redraw();
@@ -282,11 +291,14 @@ export function CropOverlay({ scale }: { scale: number }) {
   );
 }
 
-function resizeHandle(orig: Rect, h: Handle, p: { x: number; y: number }): Rect {
-  let { x, y, w, h: hh } = orig;
-  if (h.includes('l')) { w = orig.x + orig.w - p.x; x = p.x; }
-  else if (h.includes('r')) { w = p.x - orig.x; }
-  if (h.includes('t')) { hh = orig.y + orig.h - p.y; y = p.y; }
-  else if (h.includes('b')) { hh = p.y - orig.y; }
+function resizeHandle(orig: Rect, h: Handle, p: { x: number; y: number }, sw: number, sh: number): Rect {
+  const minW = Math.max(8, sw * 0.01), minH = Math.max(8, sh * 0.01);
+  let x = orig.x, y = orig.y, w = orig.w, hh = orig.h;
+  // Each edge keeps its opposite edge fixed and never crosses it, so dragging
+  // a side past the other side stops cleanly instead of flipping the box.
+  if (h.includes('l')) { const right = orig.x + orig.w; x = clamp(p.x, 0, right - minW); w = right - x; }
+  else if (h.includes('r')) w = clamp(p.x - orig.x, minW, sw - orig.x);
+  if (h.includes('t')) { const bottom = orig.y + orig.h; y = clamp(p.y, 0, bottom - minH); hh = bottom - y; }
+  else if (h.includes('b')) hh = clamp(p.y - orig.y, minH, sh - orig.y);
   return { x, y, w, h: hh };
 }
