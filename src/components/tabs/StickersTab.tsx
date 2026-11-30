@@ -1,6 +1,7 @@
 import { useRef } from 'react';
 import { ImagePlus, CircleSlash } from 'lucide-react';
-import { defaultTransform, MOTIF_DEFAULTS } from '../../../engine';
+import { defaultTransform, MOTIF_DEFAULTS, uid, type Action } from '../../../engine';
+import { pipTransform, splitTransform, type PipCorner, type SplitDirection } from '../../features/compositionPresets';
 import { useStore } from '../../state/store';
 import { useUI } from '../../state/ui';
 import { commit, Section, Hint } from './shared';
@@ -51,6 +52,69 @@ export function StickersTab() {
     });
     commit(actions, `Add ${label} overlay`);
     ui.toast(`${label} overlay added at the playhead — edit fill, size and outline in Inspect.`, 'success');
+  };
+
+  /** composition helpers: both presets are ordinary undoable clip edits. */
+  const sourceClip = () => {
+    const s = useStore.getState();
+    const selected = s.project.clips.find((c) => s.selection.includes(c.id));
+    const c = selected?.kind === 'media' ? selected : s.project.clips.find((x) => x.kind === 'media');
+    if (!c || !c.mediaId) { ui.toast('Select a media clip on the timeline first.', 'info'); return undefined; }
+    return c;
+  };
+
+  const newVideoTrack = (): { id: string; action: Action } => {
+    const id = uid('trk');
+    return { id, action: { type: 'add_track', track: { id, kind: 'video', name: 'Overlay' }, index: 0 } };
+  };
+
+  const addPip = (corner: PipCorner, label: string) => {
+    const c = sourceClip();
+    if (!c) return;
+    const p = useStore.getState().project;
+    const track = newVideoTrack();
+    const id = uid('clip');
+    const actions: Action[] = [
+      track.action,
+      {
+        type: 'add_clip',
+        clip: {
+          id, trackId: track.id, mediaId: c.mediaId!, start: c.start,
+          duration: c.duration, inPoint: c.inPoint, speed: c.speed,
+          fit: 'cover', volume: 0,
+          transform: pipTransform(p.settings.width, p.settings.height, corner),
+          name: `PIP · ${label}`,
+        },
+      },
+    ];
+    commit(actions, `Add ${label} picture-in-picture`);
+    useStore.getState().select([id]);
+  };
+
+  const addSplit = (direction: SplitDirection, label: string) => {
+    const c = sourceClip();
+    if (!c) return;
+    const p = useStore.getState().project;
+    const a = splitTransform(p.settings.width, p.settings.height, direction, 0);
+    const b = splitTransform(p.settings.width, p.settings.height, direction, 1);
+    const track = newVideoTrack();
+    const id = uid('clip');
+    const actions: Action[] = [
+      { type: 'set_transform', clipId: c.id, patch: a.transform },
+      { type: 'set_clip_props', clipId: c.id, patch: { fit: a.fit } },
+      track.action,
+      {
+        type: 'add_clip',
+        clip: {
+          id, trackId: track.id, mediaId: c.mediaId!, start: c.start,
+          duration: c.duration, inPoint: c.inPoint, speed: c.speed,
+          fit: b.fit, transform: b.transform, volume: 0,
+          name: `Split · ${label}`,
+        },
+      },
+    ];
+    commit(actions, `Split screen ${label}`);
+    useStore.getState().select([id]);
   };
 
   const importImage = async (files: File[]) => {
@@ -107,6 +171,27 @@ export function StickersTab() {
           ))}
         </div>
         <p className="text-[11px] text-paper-faint">Vector overlays stay sharp at any export size. Select the new clip to change fill, outline, size, position and animation.</p>
+      </Section>
+
+      <Section title="Composition presets">
+        <div className="grid grid-cols-4 gap-1.5">
+          {([
+            ['tl', 'Top left', 'TL'], ['tr', 'Top right', 'TR'],
+            ['bl', 'Bottom left', 'BL'], ['br', 'Bottom right', 'BR'],
+          ] as const).map(([corner, label, short]) => (
+            <button key={corner} className="btn-solid justify-center px-1 py-1.5 text-[10px] leading-tight"
+              onClick={() => addPip(corner, label)} title={`Add the selected clip again as a ${label.toLowerCase()} picture-in-picture`}>
+              PIP {short}
+            </button>
+          ))}
+        </div>
+        <div className="grid grid-cols-2 gap-1.5">
+          <button className="btn-solid justify-center px-1 py-1.5 text-[11px]"
+            onClick={() => addSplit('lr', 'left / right')} title="Turn the selected clip into a left / right split screen">Split L / R</button>
+          <button className="btn-solid justify-center px-1 py-1.5 text-[11px]"
+            onClick={() => addSplit('tb', 'top / bottom')} title="Turn the selected clip into a top / bottom split screen">Split T / B</button>
+        </div>
+        <p className="text-[11px] text-paper-faint">Each preset creates normal clips and tracks — reposition or trim them freely, and undo restores everything.</p>
       </Section>
 
       <Section title="Image stickers">
