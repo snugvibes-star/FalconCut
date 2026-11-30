@@ -100,6 +100,16 @@ describe('layout lock', () => {
     expect(mediaOn(afterTransitions, 'v2').every((c) => !c.transitionIn && !c.transitionOut)).toBe(true);
   });
 
+  it('reframe leaves hand-tuned crops and keyframes alone', () => {
+    const p = stackedProject(); // c1/c2 have custom crop, y and a pan keyframe
+    const before = mediaOn(p, 'v2').map((c) => ({ fit: c.fit, tr: c.transform }));
+    const r = reframe(makeContext(p), { aspect: '16:9' });
+    const after = applyActions(p, r.actions);
+    const now = mediaOn(after, 'v2');
+    expect(now.map((c) => ({ fit: c.fit, tr: c.transform }))).toEqual(before);
+    expect(r.stats?.preserved).toBeGreaterThan(0);
+  });
+
   it('unlocking releases per-clip editing again', () => {
     const p0 = applyActions(stackedProject(), [{ type: 'lock_layout', trackId: 'v2', locked: true }]);
     const p = applyActions(p0, [

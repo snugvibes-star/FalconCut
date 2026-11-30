@@ -7,7 +7,7 @@ import { Loader2, Download, Copy, Trash2, Scissors, Plus, ChevronDown, Upload, W
 import { useStore } from '../../state/store';
 import { useUI } from '../../state/ui';
 import { commit, Section, Hint, DragSlider } from './shared';
-import { defaultTextStyle, type CaptionStyleId, type CaptionWord, type WordStyle, type TextStyle, type HighlightAnim } from '../../../engine';
+import { defaultTextStyle, getMedia, type CaptionStyleId, type CaptionWord, type WordStyle, type TextStyle, type HighlightAnim } from '../../../engine';
 import { projectSRT, projectVTT, downloadBlob } from '../../../exporter/artifacts';
 import {
   TEXT_EFFECTS, TEXT_TRANSITIONS, CAPTION_PRESETS, CAPTION_COLORS, CAPTION_GRADIENTS,
@@ -197,6 +197,25 @@ export function CaptionsTab() {
     }
   };
 
+  /** Local analysis is the missing step behind "No transcript available". */
+  const speechMediaId = () => {
+    const selected = project.clips.find((c) => selection.includes(c.id));
+    const ids = [selected?.mediaId, ...project.clips.filter((c) => c.kind === 'media').map((c) => c.mediaId)]
+      .filter((id): id is string => !!id);
+    return ids.find((id) => {
+      const a = getMedia(project, id);
+      return a?.type === 'video' && a.hasAudio;
+    }) ?? ids.find((id) => getMedia(project, id)?.type === 'audio');
+  };
+  const hasTranscript = Object.values(project.analysis?.byMedia ?? {})
+    .some((a) => (a?.transcript?.words?.length ?? 0) > 0);
+  const analyzeSpeech = () => {
+    const id = speechMediaId();
+    if (!id) { ui.toast('Import a video with speech first.', 'info'); return; }
+    useStore.getState().analyze(id);
+    ui.toast('Speech analysis queued — captions will be available when it finishes. Runs locally, no AI key needed.', 'success');
+  };
+
   /** Create a caption clip in a chosen style, directly on the video timeline.
    * It renders into the exported video — no subtitle download needed. */
   const addStyledCaption = (id: CinematicPresetId) => {
@@ -358,6 +377,12 @@ export function CaptionsTab() {
         <button className="btn-signal w-full justify-center text-xs" disabled={busy} onClick={() => void generate()}>
           {busy ? <Loader2 size={14} className="animate-spin" /> : null} Generate captions
         </button>
+        {!hasTranscript && (
+          <button className="btn-ghost w-full justify-center text-[11px]" onClick={analyzeSpeech}
+            disabled={!speechMediaId()} title="Run local speech analysis on the selected video so captions can be generated">
+            Analyze speech first (local, no AI key)
+          </button>
+        )}
         <div className="grid grid-cols-3 gap-1">
           {DENSITIES.map((d) => (
             <button key={d.id} title={d.hint} onClick={() => setDensity(d.id)}

@@ -865,10 +865,10 @@ export function filterLocked(actions: Action[], locked?: Set<string>): { actions
 }
 
 /** Run a tool in PREVIEW mode: returns actions + summary, changes nothing. */
-export async function runTool(project: Project, name: string, params: Record<string, unknown> = {}, opts: { locked?: Set<string>; ai?: ToolContext['ai'] } = {}): Promise<ToolResult> {
+export async function runTool(project: Project, name: string, params: Record<string, unknown> = {}, opts: { locked?: Set<string>; ai?: ToolContext['ai']; selection?: string[] } = {}): Promise<ToolResult> {
   const def = TOOL_MAP.get(name);
   if (!def) throw new Error(`Unknown tool "${name}". Available: ${TOOLS.map((t) => t.name).join(', ')}`);
-  const ctx = makeContext(project, opts.locked, opts.ai);
+  const ctx = makeContext(project, opts.locked, opts.ai, opts.selection);
   const result = await def.run(ctx, params ?? {});
   const { actions, skipped } = filterLocked(result.actions, opts.locked);
   if (skipped) {

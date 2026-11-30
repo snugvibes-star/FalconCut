@@ -86,11 +86,19 @@ export function reframe(ctx: ToolContext, params: { aspect: Aspect }): ToolResul
   const [w, h] = ASPECT_SIZES[aspect];
   const actions: Action[] = [{ type: 'set_settings', patch: { aspect, width: w, height: h } }];
   let followed = 0;
+  let preserved = 0;
   for (const clip of p.clips) {
     if (clip.kind !== 'media') continue;
     // A pinned layout is never re-framed: face-follow keyframes and a forced
     // `cover` fit are exactly what make a stacked layout drift over time.
-    if (p.tracks.find((t) => t.id === clip.trackId)?.layoutLocked) continue;
+    if (p.tracks.find((t) => t.id === clip.trackId)?.layoutLocked) { preserved++; continue; }
+    // Respect hand-authored layout too: a crop, offset, scale or keyframed
+    // transform is an edit, not something a framing pass should overwrite.
+    const t = clip.transform;
+    const handTuned = clip.keyframes.some((k) => k.path.startsWith('transform.'))
+      || t.cropL || t.cropR || t.cropT || t.cropB || t.x || t.y
+      || Math.abs(t.scale - 1) > 1e-6 || t.rotation;
+    if (handTuned) { preserved++; continue; }
     const asset = getMedia(p, clip.mediaId);
     if (!asset || asset.type !== 'video') continue;
     actions.push({ type: 'set_clip_props', clipId: clip.id, patch: { fit: 'cover' } });
@@ -128,9 +136,9 @@ export function reframe(ctx: ToolContext, params: { aspect: Aspect }): ToolResul
   }
   return {
     actions,
-    summary: `Reframed to ${aspect} (${w}x${h}). ${followed ? `${followed} clip${followed === 1 ? '' : 's'} now follow the face with smooth pan keyframes.` : 'No face data — clips are center-cropped.'} Captions moved into the new safe zone.`,
-    stats: { aspect, followed },
-    warnings: followed ? [] : ['Face tracking data missing; reframe uses center crop. Run analysis first for face-follow.'],
+    summary: `Reframed to ${aspect} (${w}x${h}). ${followed ? `${followed} clip${followed === 1 ? '' : 's'} now follow the face with smooth pan keyframes.` : 'No eligible clips with face data — other clips keep their current framing.'}${preserved ? ` ${preserved} clip${preserved === 1 ? '' : 's'} kept their hand-tuned or locked layout.` : ''} Captions moved into the new safe zone.`,
+    stats: { aspect, followed, preserved },
+    warnings: followed ? (preserved ? ['Hand-tuned layouts were left untouched — unlock or clear their transforms to include them.'] : []) : ['No face data on reframeable clips; they keep their current framing. Run analysis first for face-follow.'],
   };
 }
 

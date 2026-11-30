@@ -11,11 +11,13 @@ export interface ToolContext {
   project: Project;
   pack: StylePack;
   lockedClipIds?: Set<string>;
+  /** Current human selection, used as a sensible default by clip tools. */
+  selection?: string[];
   ai?: (system: string, user: string, task?: AITask) => Promise<string>;
 }
 
-export function makeContext(project: Project, locked?: Set<string>, ai?: ToolContext['ai']): ToolContext {
-  return { project, pack: effectivePack(getPack(project), project.rules), lockedClipIds: locked, ai };
+export function makeContext(project: Project, locked?: Set<string>, ai?: ToolContext['ai'], selection?: string[]): ToolContext {
+  return { project, pack: effectivePack(getPack(project), project.rules), lockedClipIds: locked, ai, selection };
 }
 
 /** Media clips that carry speech (video with audio + transcript). */

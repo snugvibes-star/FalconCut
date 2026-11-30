@@ -420,7 +420,7 @@ export const useStore = create<State>()((set, get) => {
       const locked = source === 'ai' ? get().lockedIds() : undefined;
       const aiSettings = resolveAISettings();
       const ai = hasAI(aiSettings) ? makeAIFn(aiSettings) : undefined;
-      return runTool(get().project, name, params, { locked, ai });
+      return runTool(get().project, name, params, { locked, ai, selection: get().selection });
     },
 
     async applyTool(name, params = {}, source = 'human') {
