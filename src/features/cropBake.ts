@@ -7,9 +7,16 @@
  * resulting file physically contains no pixels outside the region. The
  * original asset is never modified.
  */
-import { exportVideo, type VideoExportProgress } from '../../exporter/video';
+import { exportVideo, type ExportQuality, type VideoExportProgress } from '../../exporter/video';
 import type { BlobLoader } from '../../exporter/lifecycle';
 import { getMedia, projectDuration, uid, type Clip, type Project } from '../../engine';
+
+/** True when a clip actually has a crop worth baking. */
+export function needsBake(clip: Clip): boolean {
+  if (clip.kind !== 'media') return false;
+  const t = clip.transform;
+  return t.cropL + t.cropR + t.cropT + t.cropB > 0.002;
+}
 
 export interface CropBakeResult {
   blob: Blob;
@@ -33,6 +40,7 @@ export async function bakeClipCrop(
   loadBlob: BlobLoader,
   onProgress: (p: VideoExportProgress) => void,
   signal?: AbortSignal,
+  quality: ExportQuality = 'high',
 ): Promise<CropBakeResult> {
   if (clip.kind !== 'media' || !clip.mediaId) throw new Error('Select a media clip first.');
   const asset = getMedia(project, clip.mediaId);
@@ -76,7 +84,9 @@ export async function bakeClipCrop(
     }],
   };
   const out = await exportVideo(temp, loadBlob, {
-    quality: 'high', scale: 1, includeAudio: true,
+    quality, scale: 1, includeAudio: true,
+    // Draft/standard use the faster realtime encoder path; high uses quality.
+    latencyMode: quality === 'high' ? 'quality' : 'realtime',
   }, onProgress, signal);
   return {
     blob: out.blob, width: out.width, height: out.height,

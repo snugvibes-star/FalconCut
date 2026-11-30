@@ -21,6 +21,8 @@ export interface VideoExportOptions {
   /** Explicit video bitrate in bits/sec. Omit (or 0) to derive it from
    * quality + resolution as before. */
   bitrate?: number;
+  /** 'realtime' trades a little efficiency for noticeably faster encoding. */
+  latencyMode?: 'quality' | 'realtime';
 }
 export interface VideoExportProgress {
   stage: 'prepare' | 'video' | 'audio' | 'finalize';
@@ -171,7 +173,7 @@ export async function exportVideo(
 
   const videoConfig = {
     codec: plan.videoCodec, width, height, bitrate, framerate: fps,
-    latencyMode: 'quality',
+    latencyMode: opts.latencyMode ?? 'quality',
     ...(plan.container === 'mp4' ? { avc: { format: 'avc' } } : {}),
   } as VideoEncoderConfig;
   // Support was probed at 720p earlier; check the ACTUAL export size before

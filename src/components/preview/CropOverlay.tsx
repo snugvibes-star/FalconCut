@@ -20,7 +20,8 @@ import { useStore } from '../../state/store';
 import { useUI } from '../../state/ui';
 import { defaultTransform, getMedia, sourceTimeOf, uid, type Action, type Clip, type MediaAsset } from '../../../engine';
 import { getBlob, putBlob } from '../../state/persistence';
-import { bakeClipCrop } from '../../features/cropBake';
+import { bakeClipCrop, needsBake } from '../../features/cropBake';
+import type { ExportQuality } from '../../../exporter/video';
 
 interface Rect { x: number; y: number; w: number; h: number } // source pixels
 type Handle = 'l' | 'r' | 't' | 'b' | 'tl' | 'tr' | 'bl' | 'br';
@@ -53,6 +54,7 @@ export function CropOverlay({ scale }: { scale: number }) {
   const [rect, setRect] = useState<Rect | null>(null);
   const [baking, setBaking] = useState(false);
   const [bakeProgress, setBakeProgress] = useState(0);
+  const [bakeQuality, setBakeQuality] = useState<ExportQuality>('standard');
   const bakeAbort = useRef<AbortController | null>(null);
 
   const clip: Clip | undefined = selection[0] ? project.clips.find((c) => c.id === selection[0]) : undefined;
@@ -241,50 +243,74 @@ export function CropOverlay({ scale }: { scale: number }) {
     redraw();
   };
 
-  /** Bake: re-encode ONLY the region into a new asset, keep the original. */
-  const bakeCrop = async () => {
+  /** Encode one clip's region into a new asset and return its edit actions. */
+  const bakeOne = async (c: Clip, ctrl: AbortController, report: (pct: number) => void) => {
+    const p = useStore.getState().project;
+    const source = getMedia(p, c.mediaId ?? '');
+    if (!source) throw new Error(`Missing source video: ${c.mediaId}`);
+    const result = await bakeClipCrop(p, c, getBlob, (pr) => report(pr.pct), ctrl.signal, bakeQuality);
+    const id = uid('media');
+    const blobKey = `media_${id}`;
+    await putBlob(blobKey, result.blob);
+    const fresh: MediaAsset = {
+      id, name: `${source.name} · cropped`, type: 'video',
+      duration: result.duration, width: result.width, height: result.height,
+      hasAudio: result.hasAudio, mime: result.container === 'mp4' ? 'video/mp4' : 'video/webm',
+      size: result.blob.size, source: 'file', blobKey,
+    };
+    await useStore.getState().pool.register(fresh, result.blob);
+    const newId = uid('clip');
+    const actions: Action[] = [
+      { type: 'add_media', asset: fresh },
+      { type: 'remove_clip', clipId: c.id, ripple: false },
+      // Linked A/V pairs would otherwise play the original audio on top of
+      // the audio baked into the new file.
+      ...(c.groupId
+        ? p.clips.filter((x) => x.groupId === c.groupId && x.id !== c.id)
+          .map((x) => ({ type: 'remove_clip' as const, clipId: x.id, ripple: false }))
+        : []),
+      {
+        type: 'add_clip',
+        clip: {
+          id: newId, trackId: c.trackId, mediaId: id,
+          start: c.start, duration: Math.min(c.duration, result.duration), inPoint: 0,
+          name: `${c.name || source.name} · cropped`, fit: 'contain',
+        },
+      },
+    ];
+    return { actions, newId, result };
+  };
+
+  /** Smart bake: skip clips that have no crop, quality-aware, cancellable. */
+  const bakeCrop = async (targets?: Clip[]) => {
     if (baking) { bakeAbort.current?.abort(); return; }
-    if (!clip || !asset || !size || !rect) return;
+    const p = useStore.getState().project;
+    const list = (targets ?? (clip ? [clip] : [])).filter(needsBake);
+    if (!list.length) {
+      useUI.getState().toast('Nothing to bake — these clips have no crop.', 'info');
+      return;
+    }
     const ctrl = new AbortController();
     bakeAbort.current = ctrl;
     setBaking(true);
     setBakeProgress(0);
     try {
-      const p = useStore.getState().project;
-      const result = await bakeClipCrop(p, clip, getBlob, (pr) => setBakeProgress(pr.pct), ctrl.signal);
-      const id = uid('media');
-      const blobKey = `media_${id}`;
-      await putBlob(blobKey, result.blob);
-      const fresh: MediaAsset = {
-        id, name: `${asset.name} · cropped`, type: 'video',
-        duration: result.duration, width: result.width, height: result.height,
-        hasAudio: result.hasAudio, mime: result.container === 'mp4' ? 'video/mp4' : 'video/webm',
-        size: result.blob.size, source: 'file', blobKey,
-      };
-      await useStore.getState().pool.register(fresh, result.blob);
-      const newId = uid('clip');
-      const actions: Action[] = [
-        { type: 'add_media', asset: fresh },
-        { type: 'remove_clip', clipId: clip.id, ripple: false },
-        // A linked A/V pair would otherwise keep playing the original audio
-        // on top of the audio baked into the new file.
-        ...(clip.groupId
-          ? p.clips.filter((c) => c.groupId === clip.groupId && c.id !== clip.id)
-            .map((c) => ({ type: 'remove_clip' as const, clipId: c.id, ripple: false }))
-          : []),
-        {
-          type: 'add_clip',
-          clip: {
-            id: newId, trackId: clip.trackId, mediaId: id,
-            start: clip.start, duration: Math.min(clip.duration, result.duration), inPoint: 0,
-            name: `${clip.name || asset.name} · cropped`, fit: 'contain',
-          },
-        },
-      ];
-      useStore.getState().commit(actions, 'Bake crop into new media', 'human');
-      useStore.getState().select([newId]);
+      const all: Action[] = [];
+      let firstId = '';
+      let last = list[0];
+      for (let i = 0; i < list.length; i++) {
+        const c = list[i];
+        last = c;
+        const one = await bakeOne(c, ctrl, (pct) => setBakeProgress((i + pct) / list.length));
+        all.push(...one.actions);
+        if (!firstId) firstId = one.newId;
+      }
+      useStore.getState().commit(all, list.length === 1 ? 'Bake crop into new media' : `Bake ${list.length} crops`, 'human');
+      useStore.getState().select([firstId]);
       useUI.getState().toast(
-        `Baked crop: the new file contains only the selected region (${result.width}×${result.height}, ${result.container.toUpperCase()}). Your original media is untouched.`,
+        list.length === 1
+          ? `Baked crop: only the selected region remains. Original media untouched.`
+          : `Baked ${list.length} cropped clips into new files. Originals untouched.`,
         'success',
       );
       useUI.getState().setDrawTool('select');
@@ -375,8 +401,24 @@ export function CropOverlay({ scale }: { scale: number }) {
             onClick={() => setAspectPreset(ratio)} title={`Crop to ${label} aspect around the current region`}>{label}</button>
         ))}
       </div>
+      <div className="absolute bottom-[92px] left-1/2 z-20 flex max-w-[calc(100%-0.75rem)] -translate-x-1/2 items-center gap-1 rounded-lg border border-line bg-ink-950/90 px-1.5 py-1 text-[10px] shadow-panel">
+        <span className="text-paper-faint">Quality</span>
+        <select className="rounded border border-line bg-ink-850 px-1 py-0.5 text-[10px] text-paper"
+          value={bakeQuality} onChange={(e) => setBakeQuality(e.target.value as ExportQuality)}
+          disabled={baking} title="Draft is fastest; High is slowest with the least generation loss">
+          <option value="draft">Draft</option>
+          <option value="standard">Standard</option>
+          <option value="high">High</option>
+        </select>
+        <button className="rounded px-1.5 py-0.5 text-paper-dim hover:bg-ink-750 hover:text-paper disabled:opacity-40"
+          disabled={baking || !project.clips.some(needsBake)}
+          onClick={() => void bakeCrop(project.clips.filter(needsBake))}
+          title="Bake every cropped clip on the timeline in one undo step">
+          Bake all ({project.clips.filter(needsBake).length})
+        </button>
+      </div>
       {baking && (
-        <div className="pointer-events-none absolute bottom-[92px] left-1/2 z-30 w-[min(320px,90%)] -translate-x-1/2 rounded-md border border-line bg-ink-950/95 px-2 py-1.5 text-center text-[10px] text-paper-dim shadow-panel">
+        <div className="pointer-events-none absolute bottom-[124px] left-1/2 z-30 w-[min(320px,90%)] -translate-x-1/2 rounded-md border border-line bg-ink-950/95 px-2 py-1.5 text-center text-[10px] text-paper-dim shadow-panel">
           Baking the cropped region… {Math.round(bakeProgress * 100)}%
           <div className="mt-1 h-1 overflow-hidden rounded bg-ink-750">
             <div className="h-full bg-signal transition-[width]" style={{ width: `${Math.round(bakeProgress * 100)}%` }} />
