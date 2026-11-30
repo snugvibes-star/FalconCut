@@ -28,6 +28,7 @@ export interface CropRegionParams {
 }
 
 export function cropRegion(ctx: ToolContext, params: CropRegionParams): ToolResult {
+  if (!params.clip_id) return { actions: [], summary: 'Select a clip on the timeline or provide its clip_id.', warnings: ['The clip_id is shown in the TIMELINE block.'] };
   const clip = findClip(ctx, params.clip_id);
   if (!clip) return { actions: [], summary: `No clip with id "${params.clip_id}".`, warnings: ['Read the TIMELINE block and use the exact clip_id.'] };
   if (clip.kind !== 'media' || !clip.mediaId) return { actions: [], summary: `"${nameOf(ctx, clip.id)}" is not a video/image clip.`, warnings: ['Region crop works on video and image clips.'] };
@@ -95,6 +96,7 @@ export function addMarkerTool(ctx: ToolContext, params: { time: number; label?: 
 
 /** Duplicate a clip (effects, keyframes and fades included) after itself. */
 export function duplicateClipTool(ctx: ToolContext, params: { clip_id: string }): ToolResult {
+  if (!params.clip_id) return { actions: [], summary: 'Select a clip on the timeline or provide its clip_id.', warnings: ['The clip_id is shown in the TIMELINE block.'] };
   const clip = findClip(ctx, params.clip_id);
   if (!clip) return { actions: [], summary: `No clip with id "${params.clip_id}".`, warnings: ['Read the TIMELINE block and use the exact clip_id.'] };
   const copy = JSON.parse(JSON.stringify(clip)) as Record<string, unknown> & { trackId: string; start: number; duration: number };
@@ -110,6 +112,7 @@ export function duplicateClipTool(ctx: ToolContext, params: { clip_id: string })
 
 /** Reverse a clip (video scrubs backward; audio plays a reversed buffer). */
 export function reverseClipTool(ctx: ToolContext, params: { clip_id: string; reverse?: boolean }): ToolResult {
+  if (!params.clip_id) return { actions: [], summary: 'Select a clip on the timeline or provide its clip_id.', warnings: ['The clip_id is shown in the TIMELINE block.'] };
   const clip = findClip(ctx, params.clip_id);
   if (!clip) return { actions: [], summary: `No clip with id "${params.clip_id}".`, warnings: ['Read the TIMELINE block and use the exact clip_id.'] };
   const reverse = params.reverse !== false;
@@ -124,6 +127,7 @@ export function setClipLookTool(
   ctx: ToolContext,
   params: { clip_id: string; opacity?: number; fade_in?: number; fade_out?: number; label?: string; blend_mode?: string },
 ): ToolResult {
+  if (!params.clip_id) return { actions: [], summary: 'Select a clip on the timeline or provide its clip_id.', warnings: ['The clip_id is shown in the TIMELINE block.'] };
   const clip = findClip(ctx, params.clip_id);
   if (!clip) return { actions: [], summary: `No clip with id "${params.clip_id}".`, warnings: ['Read the TIMELINE block and use the exact clip_id.'] };
   const actions: Action[] = [];

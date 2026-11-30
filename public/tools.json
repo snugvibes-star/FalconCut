@@ -549,7 +549,7 @@
     },
     {
       "name": "add_motif",
-      "description": "Add a parameterized motion graphic: title-reveal, lower-third, bar-chart, ring-progress, count-up, burst. Params are editable in the inspector.",
+      "description": "Add a parameterized motion graphic: title-reveal, lower-third, bar-chart, ring-progress, count-up, burst, shape. Shape supports rect/ellipse/triangle/line/arrow via params. Everything is editable in the inspector.",
       "params": {
         "type": {
           "type": "enum",
@@ -560,7 +560,8 @@
             "bar-chart",
             "ring-progress",
             "count-up",
-            "burst"
+            "burst",
+            "shape"
           ]
         },
         "start": {

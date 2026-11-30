@@ -227,9 +227,9 @@ export const TOOLS: ToolDef[] = [
   },
   {
     name: 'add_motif',
-    description: 'Add a parameterized motion graphic: title-reveal, lower-third, bar-chart, ring-progress, count-up, burst. Params are editable in the inspector.',
+    description: 'Add a parameterized motion graphic: title-reveal, lower-third, bar-chart, ring-progress, count-up, burst, shape. Shape supports rect/ellipse/triangle/line/arrow via params. Everything is editable in the inspector.',
     params: {
-      type: { type: 'enum', desc: 'Motif type.', enum: ['title-reveal', 'lower-third', 'bar-chart', 'ring-progress', 'count-up', 'burst'] },
+      type: { type: 'enum', desc: 'Motif type.', enum: ['title-reveal', 'lower-third', 'bar-chart', 'ring-progress', 'count-up', 'burst', 'shape'] },
       start: { type: 'number', desc: 'Timeline start seconds.', default: 0, optional: true },
       duration: { type: 'number', desc: 'Duration seconds.', default: 3, optional: true },
       text: { type: 'string', desc: 'Main text/label.', optional: true },
