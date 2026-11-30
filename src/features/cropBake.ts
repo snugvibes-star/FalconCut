@@ -18,6 +18,40 @@ export function needsBake(clip: Clip): boolean {
   return t.cropL + t.cropR + t.cropT + t.cropB > 0.002;
 }
 
+export interface BakeSegment {
+  /** Source position where this part starts. */
+  inPoint: number;
+  /** Timeline position where this part is placed. */
+  start: number;
+  duration: number;
+}
+
+/**
+ * Large sources are baked in bounded parts so one encode never holds minutes
+ * of decoded video in memory. The 64 MB / 30 s budget keeps each part small;
+ * short clips stay a single part.
+ */
+export function planBakeChunks(clip: Clip, asset: { size?: number; duration?: number }): BakeSegment[] {
+  const duration = Math.max(0, clip.duration);
+  if (duration <= 0) return [];
+  const bytesPerSec = (asset.size ?? 0) > 0 && (asset.duration ?? 0) > 0
+    ? (asset.size ?? 0) / (asset.duration ?? 0) : 0;
+  const bytesBudget = bytesPerSec > 0 ? (64 * 1024 * 1024) / bytesPerSec : Infinity;
+  const part = Math.max(4, Math.min(30, bytesBudget, duration));
+  const count = Math.max(1, Math.ceil(duration / part));
+  const speed = Math.max(0.1, clip.speed ?? 1);
+  const out: BakeSegment[] = [];
+  for (let i = 0; i < count; i++) {
+    const elapsed = i * part;
+    out.push({
+      inPoint: clip.inPoint + elapsed * speed,
+      start: clip.start + elapsed,
+      duration: Math.min(part, duration - elapsed),
+    });
+  }
+  return out;
+}
+
 export interface CropBakeResult {
   blob: Blob;
   width: number;
@@ -41,6 +75,7 @@ export async function bakeClipCrop(
   onProgress: (p: VideoExportProgress) => void,
   signal?: AbortSignal,
   quality: ExportQuality = 'high',
+  segment?: BakeSegment,
 ): Promise<CropBakeResult> {
   if (clip.kind !== 'media' || !clip.mediaId) throw new Error('Select a media clip first.');
   const asset = getMedia(project, clip.mediaId);
@@ -71,6 +106,8 @@ export async function bakeClipCrop(
       id: uid('clip'),
       trackId,
       start: 0,
+      inPoint: segment?.inPoint ?? clip.inPoint,
+      duration: segment?.duration ?? clip.duration,
       fit: 'fill',
       // Linked video halves are muted on the timeline; the baked file must
       // carry the source audio itself, so mix it at full volume here.

@@ -19,8 +19,8 @@ import { useEffect, useRef, useState } from 'react';
 import { useStore } from '../../state/store';
 import { useUI } from '../../state/ui';
 import { defaultTransform, getMedia, sourceTimeOf, uid, type Action, type Clip, type MediaAsset } from '../../../engine';
-import { getBlob, putBlob } from '../../state/persistence';
-import { bakeClipCrop, needsBake } from '../../features/cropBake';
+import { deleteBlob, getBlob, putBlob } from '../../state/persistence';
+import { bakeClipCrop, needsBake, planBakeChunks } from '../../features/cropBake';
 import type { ExportQuality } from '../../../exporter/video';
 
 interface Rect { x: number; y: number; w: number; h: number } // source pixels
@@ -243,42 +243,65 @@ export function CropOverlay({ scale }: { scale: number }) {
     redraw();
   };
 
-  /** Encode one clip's region into a new asset and return its edit actions. */
-  const bakeOne = async (c: Clip, ctrl: AbortController, report: (pct: number) => void) => {
+  /** Encode one clip's crop, splitting large videos into bounded parts. */
+  const bakeOne = async (
+    c: Clip,
+    ctrl: AbortController,
+    report: (pct: number) => void,
+    createdKeys: string[],
+  ) => {
     const p = useStore.getState().project;
     const source = getMedia(p, c.mediaId ?? '');
     if (!source) throw new Error(`Missing source video: ${c.mediaId}`);
-    const result = await bakeClipCrop(p, c, getBlob, (pr) => report(pr.pct), ctrl.signal, bakeQuality);
-    const id = uid('media');
-    const blobKey = `media_${id}`;
-    await putBlob(blobKey, result.blob);
-    const fresh: MediaAsset = {
-      id, name: `${source.name} · cropped`, type: 'video',
-      duration: result.duration, width: result.width, height: result.height,
-      hasAudio: result.hasAudio, mime: result.container === 'mp4' ? 'video/mp4' : 'video/webm',
-      size: result.blob.size, source: 'file', blobKey,
-    };
-    await useStore.getState().pool.register(fresh, result.blob);
-    const newId = uid('clip');
-    const actions: Action[] = [
-      { type: 'add_media', asset: fresh },
+    const segments = planBakeChunks(c, source);
+    const mediaActions: Action[] = [];
+    const clipActions: Action[] = [];
+    const newIds: string[] = [];
+    for (let i = 0; i < segments.length; i++) {
+      const seg = segments[i];
+      const result = await bakeClipCrop(
+        p, c, getBlob,
+        (pr) => report((i + pr.pct) / segments.length),
+        ctrl.signal, bakeQuality, seg,
+      );
+      const id = uid('media');
+      const blobKey = `media_${id}`;
+      await putBlob(blobKey, result.blob);
+      createdKeys.push(blobKey);
+      const fresh: MediaAsset = {
+        id,
+        name: segments.length > 1
+          ? `${source.name} · crop ${i + 1}/${segments.length}`
+          : `${source.name} · cropped`,
+        type: 'video',
+        duration: result.duration, width: result.width, height: result.height,
+        hasAudio: result.hasAudio, mime: result.container === 'mp4' ? 'video/mp4' : 'video/webm',
+        size: result.blob.size, source: 'file', blobKey,
+      };
+      await useStore.getState().pool.register(fresh, result.blob);
+      const newId = uid('clip');
+      newIds.push(newId);
+      mediaActions.push({ type: 'add_media', asset: fresh });
+      clipActions.push({
+        type: 'add_clip',
+        clip: {
+          id: newId, trackId: c.trackId, mediaId: id,
+          start: seg.start, duration: Math.min(seg.duration, result.duration), inPoint: 0,
+          name: `${c.name || source.name} · cropped${segments.length > 1 ? ` ${i + 1}/${segments.length}` : ''}`,
+          fit: 'contain',
+        },
+      });
+    }
+    const removeActions: Action[] = [
       { type: 'remove_clip', clipId: c.id, ripple: false },
-      // Linked A/V pairs would otherwise play the original audio on top of
-      // the audio baked into the new file.
+      // Linked A/V pairs would otherwise play original audio on top of the
+      // audio baked into the new parts.
       ...(c.groupId
         ? p.clips.filter((x) => x.groupId === c.groupId && x.id !== c.id)
           .map((x) => ({ type: 'remove_clip' as const, clipId: x.id, ripple: false }))
         : []),
-      {
-        type: 'add_clip',
-        clip: {
-          id: newId, trackId: c.trackId, mediaId: id,
-          start: c.start, duration: Math.min(c.duration, result.duration), inPoint: 0,
-          name: `${c.name || source.name} · cropped`, fit: 'contain',
-        },
-      },
     ];
-    return { actions, newId, result };
+    return { actions: [...mediaActions, ...removeActions, ...clipActions], newIds, parts: segments.length };
   };
 
   /** Smart bake: skip clips that have no crop, quality-aware, cancellable. */
@@ -294,27 +317,33 @@ export function CropOverlay({ scale }: { scale: number }) {
     bakeAbort.current = ctrl;
     setBaking(true);
     setBakeProgress(0);
+    const createdKeys: string[] = [];
     try {
       const all: Action[] = [];
       let firstId = '';
-      let last = list[0];
+      let partCount = 0;
       for (let i = 0; i < list.length; i++) {
-        const c = list[i];
-        last = c;
-        const one = await bakeOne(c, ctrl, (pct) => setBakeProgress((i + pct) / list.length));
+        const one = await bakeOne(list[i], ctrl, (pct) => setBakeProgress((i + pct) / list.length), createdKeys);
         all.push(...one.actions);
-        if (!firstId) firstId = one.newId;
+        partCount += one.parts;
+        if (!firstId) firstId = one.newIds[0] ?? '';
       }
-      useStore.getState().commit(all, list.length === 1 ? 'Bake crop into new media' : `Bake ${list.length} crops`, 'human');
+      useStore.getState().commit(
+        all,
+        partCount === 1 ? 'Bake crop into new media' : `Bake ${partCount} crop part${partCount === 1 ? '' : 's'}`,
+        'human',
+      );
       useStore.getState().select([firstId]);
       useUI.getState().toast(
-        list.length === 1
-          ? `Baked crop: only the selected region remains. Original media untouched.`
-          : `Baked ${list.length} cropped clips into new files. Originals untouched.`,
+        partCount === 1
+          ? 'Baked crop: only the selected region remains. Original media untouched.'
+          : `Baked ${partCount} small parts step by step. Original media untouched.`,
         'success',
       );
       useUI.getState().setDrawTool('select');
     } catch (e) {
+      // Do not leave half-baked blobs behind when a long bake is cancelled.
+      for (const key of createdKeys) { try { await deleteBlob(key); } catch { /* best effort */ } }
       if ((e as Error).name === 'AbortError') useUI.getState().toast('Crop bake cancelled.', 'info');
       else useUI.getState().toast(`Crop bake failed: ${(e as Error).message}`, 'error');
     } finally {
