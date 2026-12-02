@@ -12,13 +12,20 @@ const SWATCH_GRADIENT = 'linear-gradient(135deg, #e0a86a 0%, #7c5cbf 50%, #4a90d
 
 const BASE: Record<string, number> = { brightness: 1, contrast: 1, saturation: 1, temperature: 0 };
 
-/** Scale preset params by intensity: deltas from 1.0 shrink/grow, absolute extras (temperature) scale too. */
+/** Neutral value for a base key. brightness/contrast/saturation neutral = 1;
+ *  temperature neutral = 0. The previous `1 + (v-1)*i` treated temperature's
+ *  0 as a delta-from-1 and applied `1-i` at intensity 0. */
+const NEUTRAL: Record<string, number> = { brightness: 1, contrast: 1, saturation: 1, temperature: 0 };
+
+/** Scale preset params by intensity from each key's neutral value. */
 function scaledParams(preset: string, intensity: number): Record<string, number> {
   const src = COLOR_PRESETS[preset]?.params ?? {};
   const out: Record<string, number> = { ...BASE };
   for (const [k, v] of Object.entries(src)) {
-    if (k in BASE) out[k] = 1 + (v - 1) * intensity;
-    else out[k] = v * intensity;
+    if (k in BASE) {
+      const neutral = NEUTRAL[k] ?? 1;
+      out[k] = neutral + (v - neutral) * intensity;
+    } else out[k] = v * intensity;
   }
   return out;
 }
@@ -52,7 +59,11 @@ function matchPreset(rawParams: Record<string, number | string | boolean>): { ke
     if (i < 0 || i > 2.2) continue;
     let err = 0;
     for (const [k, v] of Object.entries(p.params)) {
-      const scaled = k in BASE ? 1 + (v - 1) * i : v * i;
+      // Scale from each base key's neutral value. temperature's neutral is 0,
+      // not 1; using `1 + (v-1)*i` made matchPreset reject presets that
+      // scaledParams() produces. Keep in sync with scaledParams().
+      const neutral = k in BASE ? (NEUTRAL[k] ?? 1) : 1;
+      const scaled = k in BASE ? neutral + (v - neutral) * i : v * i;
       err += Math.abs(scaled - (params[k] ?? scaled));
     }
     if (!best || err < best.err) best = { key, intensity: Math.round(i * 100) / 100, err };
@@ -157,7 +168,10 @@ export function FiltersTab() {
                 Current look{activeMatch ? ` · ${COLOR_PRESETS[activeMatch.key]?.name} @ ${Math.round(activeMatch.intensity * 100)}%` : ' · custom'}
               </span>
             </div>
-            {(Object.entries(colorFx.params) as [string, number][]).map(([k, v]) => {
+            {/* Only numeric params are tweakable here. Curve strings and
+                booleans stay editable in the Color workspace; rendering a
+                non-number would crash toFixed. */}
+            {Object.entries(colorFx.params).filter((entry): entry is [string, number] => typeof entry[1] === 'number' && Number.isFinite(entry[1])).map(([k, v]) => {
               const [min, max, step] = k === 'temperature' || k === 'grayscale' || k === 'sepia' ? [-1, 1, 0.01] : [0.4, 2, 0.01];
               return (
                 <DragSlider key={k} label={k} value={v} min={min} max={max} step={step}

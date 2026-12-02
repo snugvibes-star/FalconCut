@@ -27,15 +27,11 @@ export function NodeGraph({ clip }: { clip: Clip | null }) {
 
   const commit = (actions: Parameters<typeof s.commit>[0], label: string) => s.commit(actions, label);
   const move = (index: number, delta: number) => {
-    const next = [...fx];
-    const to = Math.max(0, Math.min(next.length - 1, index + delta));
+    const to = Math.max(0, Math.min(fx.length - 1, index + delta));
     if (to === index) return;
-    [next[index], next[to]] = [next[to], next[index]];
-    const actions = [
-      ...fx.map((e) => ({ type: 'remove_effect' as const, clipId: clip.id, effectId: e.id })),
-      ...next.map((e) => ({ type: 'add_effect' as const, clipId: clip.id, effect: { ...e } })),
-    ];
-    commit(actions, 'Reorder effect nodes');
+    // Reorder in place. The previous remove+add rebuild silently deleted every
+    // effect keyframe (`effects.<id>.<param>`) on reorder.
+    commit([{ type: 'move_effect', clipId: clip.id, effectId: fx[index].id, direction: to > index ? 1 : -1 }], 'Reorder effect nodes');
   };
   const setEnabled = (id: string, enabled: boolean) =>
     commit([{ type: 'set_effect', clipId: clip.id, effectId: id, enabled }], enabled ? 'Enable node' : 'Bypass node');

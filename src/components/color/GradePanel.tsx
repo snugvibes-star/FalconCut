@@ -29,16 +29,33 @@ const neutralGrade = (): Record<string, number | string> => {
 const f2 = (v: number) => v.toFixed(2);
 const fTemp = (v: number) => `${v >= 0 ? '+' : ''}${v.toFixed(2)}`;
 
-/** Returns the preset key whose params match the clip's color params, else null. */
+/** Returns the preset key whose params match the clip's color params, else null.
+ *
+ * `set_effect` merges params instead of replacing them, and `applyPreset`
+ * writes a fully-neutral `neutralGrade()` before the preset overrides. A clip
+ * that received a preset therefore has identity curves (`curve*`),
+ * neutral HSL (`hsl_*`), `grayscale/sepia/hue/lift/gamma/gain` zeros/ones,
+ * etc. Match against the same neutral base used when applying, ignore unknown
+ * keys, and compare curve strings separately instead of `Number(...)`-ing
+ * them into NaN. Otherwise `matchPreset` returns null and `applyAll` falls
+ * back to `natural`. */
 export function matchPreset(params: Record<string, unknown> | null | undefined): string | null {
   if (!params) return null;
+  const neutral = neutralGrade();
   for (const [key, preset] of Object.entries(COLOR_PRESETS)) {
-    const full: Record<string, number> = { ...DEFAULT_COLOR, ...preset.params };
-    const keys = new Set([...Object.keys(full), ...Object.keys(params)]);
+    const full: Record<string, number | string> = { ...neutral, ...preset.params };
+    const keys = new Set(Object.keys(full));
     let ok = true;
     for (const k of keys) {
-      const a = Number(params[k] ?? full[k] ?? 0);
-      const b = Number(full[k] ?? 0);
+      const rawB = full[k];
+      const rawA = params[k] ?? rawB;
+      // Curve strings (curve/curve_r/g/b) are not numeric; compare as strings.
+      if (typeof rawA === 'string' || typeof rawB === 'string') {
+        if (rawA !== rawB) { ok = false; break; }
+        continue;
+      }
+      const a = Number(rawA);
+      const b = Number(rawB ?? 0);
       if (!Number.isFinite(a) || !Number.isFinite(b) || Math.abs(a - b) > 0.011) {
         ok = false;
         break;
