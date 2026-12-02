@@ -244,6 +244,7 @@ function normalizeClip(p: Project, partial: Partial<Clip> & { trackId: string; s
     reversed: partial.reversed ?? false,
     preservePitch: partial.preservePitch,
     audioTrackId: partial.audioTrackId,
+    mask: partial.mask,
     blendMode: partial.blendMode,
     transitionIn: partial.transitionIn,
     transitionOut: partial.transitionOut,

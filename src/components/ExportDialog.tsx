@@ -4,12 +4,14 @@ import { useStore } from '../state/store';
 import { useUI } from '../state/ui';
 import { getBlob, putBlob } from '../state/persistence';
 import { buildProjectBundle } from '../state/projectBundle';
-import { projectDuration } from '../../engine/types';
+import { ASPECT_SIZES, projectDuration } from '../../engine/types';
 import { downloadBlob, projectPNG, projectSRT, streamProjectWAV } from '../../exporter/artifacts';
 import { projectGIF } from '../../exporter/gif';
 import { projectWebM } from '../../exporter/webm';
 import { exportVideo, videoExportSupport, type ExportQuality } from '../../exporter/video';
+import { validateVideoBlob } from '../../exporter/validate';
 import { Dialog } from './Dialog';
+import { resolutionForShortEdge } from '../features/exportPresets';
 
 interface Prog { pct: number; label: string }
 
@@ -50,6 +52,17 @@ export function ExportDialog() {
   useEffect(() => { void videoExportSupport().then(setSupport); }, []);
   useEffect(() => { void navigator.storage?.estimate?.().then((e) => setStorage({ quota: e.quota ?? 0, usage: e.usage ?? 0 })).catch(() => {}); }, []);
   useEffect(() => () => abortRef.current?.abort(), []);
+
+  /** Resolution presets keep the current frame shape and only change output
+   *  size — unlike destination presets, which also change aspect. */
+  const applyResolution = (shortEdge: number, label: string) => {
+    // Use the declared aspect, not the current (already rounded) dimensions,
+    // so repeated preset clicks don't drift by a pixel or two.
+    const [baseW, baseH] = ASPECT_SIZES[project.settings.aspect] ?? [project.settings.width, project.settings.height];
+    const { width, height } = resolutionForShortEdge(baseW, baseH, shortEdge);
+    setDone(''); setDoneKind('');
+    useStore.getState().commit([{ type: 'set_settings', patch: { width, height } }], `Export ${label}`);
+  };
 
   const offline = !!support?.supported;
   /** Honest pre-flight: report problems BEFORE a long render starts. */
@@ -92,13 +105,37 @@ export function ExportDialog() {
           const label = { prepare: 'Preparing fonts & audio', video: `Rendering frame ${p.frame}/${p.totalFrames}`, audio: 'Encoding audio', finalize: 'Muxing container' }[p.stage];
           setProg({ pct: p.pct, label });
         }, ctrl.signal);
+        // Decode the produced file back before handing it over. A file that
+        // looks finished has to play finished — a silent black export is the
+        // one failure a user never forgives.
+        const check = await validateVideoBlob(r.blob, project, { width: r.width, height: r.height }, ctrl.signal);
+        if (!check.ok) {
+          const proceed = window.confirm(
+            `The export finished but does not match the timeline:\n\n• ${check.issues.join('\n• ')}\n\nDownload it anyway?`,
+          );
+          if (!proceed) {
+            setError(`Export held back — ${check.issues[0]}`);
+            return;
+          }
+          ui.toast(`Export saved with problems: ${check.issues[0]}`, 'error');
+        }
         downloadBlob(r.blob, `${project.name}.${r.container}`);
-        setDone(`${r.container.toUpperCase()} · ${r.width}×${r.height} · ${r.frames} frames${r.hasAudio ? ' · audio' : ' · silent'} · ${(r.blob.size / 1e6).toFixed(1)} MB`);
+        setDone(`${r.container.toUpperCase()} · ${r.width}×${r.height} · ${r.frames} frames${r.hasAudio ? ' · audio' : ' · silent'} · ${(r.blob.size / 1e6).toFixed(1)} MB${check.ok ? ' · verified' : ' · unverified'}`);
         setDoneKind('video');
       } else {
         const blob = await projectWebM(project, getBlob, (pct) => setProg({ pct, label: `Recording in real time · ${Math.round(pct * 100)}%` }), ctrl.signal);
+        const check = await validateVideoBlob(blob, project, { width: project.settings.width, height: project.settings.height }, ctrl.signal);
+        if (!check.ok) {
+          const proceed = window.confirm(
+            `The real-time capture finished but does not match the timeline:\n\n• ${check.issues.join('\n• ')}\n\nDownload it anyway?`,
+          );
+          if (!proceed) {
+            setError(`Export held back — ${check.issues[0]}`);
+            return;
+          }
+        }
         downloadBlob(blob, `${project.name}.webm`);
-        setDone(`WEBM · real-time capture · ${(blob.size / 1e6).toFixed(1)} MB`);
+        setDone(`WEBM · real-time capture · ${(blob.size / 1e6).toFixed(1)} MB${check.ok ? ' · verified' : ' · unverified'}`);
         setDoneKind('video');
       }
       ui.toast('Video export complete', 'success');
@@ -182,6 +219,25 @@ export function ExportDialog() {
           })}
         </div>
         <p className="mt-1 text-[11px] text-paper-faint">Reframing changes the project frame (one undo step) so the preview, timeline and export all match the platform.</p>
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <span className="text-[11px] text-paper-dim">Resolution</span>
+          {([
+            [480, '480p'], [720, '720p'], [1080, '1080p'], [2160, '4K'],
+          ] as const).map(([edge, label]) => {
+            const active = Math.min(project.settings.width, project.settings.height) === edge;
+            return (
+              <button key={label} type="button" disabled={!!busy}
+                onClick={() => applyResolution(edge, label)}
+                className={`rounded-md border px-2 py-1 text-[10px] transition-colors disabled:opacity-40 ${
+                  active ? 'border-signal/60 bg-signal/10 text-signal' : 'border-line bg-ink-850 text-paper-dim hover:border-signal/40 hover:text-paper'
+                }`}
+                title={`Set output to ${label} while keeping ${project.settings.aspect} — one undo step`}>
+                {label}
+              </button>
+            );
+          })}
+          <span className="text-[10px] text-paper-faint">keeps the current aspect</span>
+        </div>
         <div className="mt-2 flex flex-wrap items-center gap-2">
           <span className="text-[11px] text-paper-dim">Output resolution</span>
           <button type="button" className="btn-ghost text-[11px] px-2 py-1" disabled={!!busy}

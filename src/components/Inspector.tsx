@@ -4,7 +4,7 @@ import { useStore } from '../state/store';
 import { useUI } from '../state/ui';
 import { MaskPolygonEditor, type MaskPoint } from './MaskPolygonEditor';
 import { TrackPointEditor } from './TrackPointEditor';
-import { resolvedTransform, clipVolumeAt, getMedia, audioStreamLabel, canDecodeAlternateAudio, COLOR_PRESETS, BLEND_MODES, TRANSITION_TYPES, speedPointsOf, avgSpeed, parseCube, sourceTimeOf, type Clip, type Effect, type EffectType, type Easing, type Transform, type Transition, type Aspect, type Action, type BlendMode, type SpeedPoint, type TrackSeed, ASPECT_SIZES } from '../../engine';
+import { resolvedTransform, resolvedMask, clipVolumeAt, getMedia, audioStreamLabel, canDecodeAlternateAudio, COLOR_PRESETS, BLEND_MODES, TRANSITION_TYPES, speedPointsOf, avgSpeed, parseCube, sourceTimeOf, type Clip, type Effect, type EffectType, type Easing, type Transform, type Transition, type Aspect, type Action, type BlendMode, type SpeedPoint, type TrackSeed, ASPECT_SIZES } from '../../engine';
 import { captionSpeedOf, retimeCaption, CAPTION_SPEED_MIN, CAPTION_SPEED_MAX } from '../../tools/captionTools';
 
 const EASINGS: Easing[] = ['linear', 'easeIn', 'easeOut', 'easeInOut', 'easeOutBack', 'easeOutExpo'];
@@ -13,7 +13,7 @@ const EASINGS: Easing[] = ['linear', 'easeIn', 'easeOut', 'easeInOut', 'easeOutB
 const titleCase = (m: string) => m.split('-').map((w) => w[0].toUpperCase() + w.slice(1)).join(' ');
 
 /** Animatable keyframe paths offered in the dropdown (matches engine render). */
-const KF_PATHS = ['transform.scale', 'transform.x', 'transform.y', 'transform.rotation', 'transform.skewX', 'transform.skewY', 'transform.opacity', 'volume'] as const;
+const KF_PATHS = ['transform.scale', 'transform.x', 'transform.y', 'transform.rotation', 'transform.skewX', 'transform.skewY', 'transform.opacity', 'volume', 'mask.x', 'mask.y', 'mask.w', 'mask.h', 'mask.feather'] as const;
 
 /** One-click animation presets. Each builds REAL keyframes at clip-local
  * times — fully editable after, exactly like hand-made diamonds. Paths listed
@@ -281,6 +281,7 @@ export function Inspector() {
   }
   const localT = Math.max(0, Math.min(playhead - clip.start, clip.duration));
   const tf = resolvedTransform(clip, localT);
+  const maskNow = resolvedMask(clip, localT);
   const vol = clipVolumeAt(clip, localT);
   const id = clip.id;
   const isText = clip.kind === 'text';
@@ -306,6 +307,9 @@ export function Inspector() {
     'transform.scale': tf.scale, 'transform.x': tf.x, 'transform.y': tf.y,
     'transform.rotation': tf.rotation, 'transform.skewX': tf.skewX, 'transform.skewY': tf.skewY,
     'transform.opacity': tf.opacity, volume: vol,
+    'mask.x': maskNow?.x ?? 0, 'mask.y': maskNow?.y ?? 0,
+    'mask.w': maskNow?.w ?? 0, 'mask.h': maskNow?.h ?? 0,
+    'mask.feather': maskNow?.feather ?? 0,
   };
 
   /** Every numeric effect parameter is animatable — the engine already
@@ -314,8 +318,16 @@ export function Inspector() {
   const effectKfPaths = clip.effects.flatMap((e) => Object.entries(e.params)
     .filter((entry): entry is [string, number] => typeof entry[1] === 'number')
     .map(([key, value]) => ({ path: `effects.${e.id}.${key}`, label: `${e.type}.${key}`, value })));
-  const allKfPaths = [...KF_PATHS, ...effectKfPaths.map((x) => x.path)];
-  const kfValue = (path: string) => KF_VALUES[path] ?? effectKfPaths.find((x) => x.path === path)?.value ?? 0;
+  const maskPointPaths = (clip.mask?.points ?? []).flatMap((_, i) => [`mask.p${i}.x`, `mask.p${i}.y`]);
+  const allKfPaths = [...KF_PATHS, ...maskPointPaths, ...effectKfPaths.map((x) => x.path)];
+  const kfValue = (path: string): number => {
+    if (KF_VALUES[path] != null) return KF_VALUES[path];
+    if (path.startsWith('mask.p')) {
+      const m = /^mask\.p(\d+)\.([xy])$/.exec(path);
+      if (m) return maskNow?.points?.[Number(m[1])]?.[m[2] as 'x' | 'y'] ?? 0;
+    }
+    return effectKfPaths.find((x) => x.path === path)?.value ?? 0;
+  };
 
   const colorEffect = clip.effects.find((e) => e.type === 'color');
   const cp = (colorEffect?.params ?? EFFECT_DEFAULTS.color) as Record<string, number>;
@@ -872,6 +884,17 @@ export function Inspector() {
         const mask = clip.mask ?? { shape: 'none' as const, x: 0.1, y: 0.1, w: 0.8, h: 0.8, feather: 0, invert: false, points: [] as MaskPoint[] };
         const patchMask = (patch: Partial<typeof mask>, label: string) =>
           set([{ type: 'set_clip_props', clipId: id, patch: { mask: { ...mask, ...patch } } }], label);
+        /** Editing an animated mask value updates the keyframe at the playhead
+         *  instead of editing a base value that a keyframe would override. */
+        const setMaskValue = (field: 'x' | 'y' | 'w' | 'h' | 'feather', value: number, label: string) => {
+          const path = `mask.${field}`;
+          const k = clip.keyframes.find((x) => x.path === path && Math.abs(x.time - localT) < 0.02);
+          if (k) set([{ type: 'update_keyframe', clipId: id, keyframeId: k.id, value }], label);
+          else set([
+            { type: 'set_clip_props', clipId: id, patch: { mask: { ...mask, [field]: value } } },
+            { type: 'add_keyframe', clipId: id, path, time: localT, value, easing: 'easeInOut' },
+          ], label);
+        };
         return (
           <>
             <Section title="Shape mask">
@@ -883,10 +906,10 @@ export function Inspector() {
               </div>
               {(mask.shape === 'rect' || mask.shape === 'ellipse') && (
                 <>
-                  <Slider label="X" value={mask.x} min={0} max={1} step={0.01} fmt={(v) => `${Math.round(v * 100)}%`} onChange={(v) => patchMask({ x: v }, 'Mask X')} />
-                  <Slider label="Y" value={mask.y} min={0} max={1} step={0.01} fmt={(v) => `${Math.round(v * 100)}%`} onChange={(v) => patchMask({ y: v }, 'Mask Y')} />
-                  <Slider label="Width" value={mask.w} min={0.02} max={1} step={0.01} fmt={(v) => `${Math.round(v * 100)}%`} onChange={(v) => patchMask({ w: v }, 'Mask width')} />
-                  <Slider label="Height" value={mask.h} min={0.02} max={1} step={0.01} fmt={(v) => `${Math.round(v * 100)}%`} onChange={(v) => patchMask({ h: v }, 'Mask height')} />
+                  <Slider label="X" value={maskNow?.x ?? mask.x} min={0} max={1} step={0.01} fmt={(v) => `${Math.round(v * 100)}%`} onChange={(v) => setMaskValue('x', v, 'Mask X')} />
+                  <Slider label="Y" value={maskNow?.y ?? mask.y} min={0} max={1} step={0.01} fmt={(v) => `${Math.round(v * 100)}%`} onChange={(v) => setMaskValue('y', v, 'Mask Y')} />
+                  <Slider label="Width" value={maskNow?.w ?? mask.w} min={0.02} max={1} step={0.01} fmt={(v) => `${Math.round(v * 100)}%`} onChange={(v) => setMaskValue('w', v, 'Mask width')} />
+                  <Slider label="Height" value={maskNow?.h ?? mask.h} min={0.02} max={1} step={0.01} fmt={(v) => `${Math.round(v * 100)}%`} onChange={(v) => setMaskValue('h', v, 'Mask height')} />
                 </>
               )}
               {mask.shape === 'polygon' && (
@@ -895,13 +918,26 @@ export function Inspector() {
                     { x: 0.2, y: 0.2 }, { x: 0.8, y: 0.2 }, { x: 0.8, y: 0.8 }, { x: 0.2, y: 0.8 },
                   ]}
                   onChange={setMaskDraft}
-                  onCommit={(pts) => { setMaskDraft(pts); patchMask({ points: pts }, 'Polygon mask'); }}
+                  onCommit={(pts) => {
+                    setMaskDraft(pts);
+                    const actions: Action[] = [{ type: 'set_clip_props', clipId: id, patch: { mask: { ...mask, points: pts } } }];
+                    pts.forEach((p, i) => {
+                      for (const axis of ['x', 'y'] as const) {
+                        const path = `mask.p${i}.${axis}`;
+                        const k = clip.keyframes.find((x) => x.path === path && Math.abs(x.time - localT) < 0.02);
+                        actions.push(k
+                          ? { type: 'update_keyframe', clipId: id, keyframeId: k.id, value: p[axis] }
+                          : { type: 'add_keyframe', clipId: id, path, time: localT, value: p[axis], easing: 'easeInOut' });
+                      }
+                    });
+                    set(actions, 'Polygon mask');
+                  }}
                 />
               )}
               {mask.shape !== 'none' && (
                 <>
-                  <Slider label="Feather" value={mask.feather ?? 0} min={0} max={0.25} step={0.005}
-                    fmt={(v) => `${Math.round(v * 100)}%`} onChange={(v) => patchMask({ feather: v }, 'Mask feather')} />
+                  <Slider label="Feather" value={maskNow?.feather ?? mask.feather ?? 0} min={0} max={0.25} step={0.005}
+                    fmt={(v) => `${Math.round(v * 100)}%`} onChange={(v) => setMaskValue('feather', v, 'Mask feather')} />
                   <button className={`chip w-full justify-center border ${mask.invert ? 'border-signal/60 bg-signal/10 text-signal' : 'border-line text-paper-dim'}`}
                     onClick={() => patchMask({ invert: !mask.invert }, mask.invert ? 'Normal matte' : 'Invert matte')}>
                     {mask.invert ? 'Inverted — keep OUTSIDE the shape' : 'Normal — keep INSIDE the shape'}
@@ -910,6 +946,30 @@ export function Inspector() {
               )}
               <p className="text-[11px] text-paper-faint">Mattes are real alpha operations in the shared renderer (preview + export). Feather needs canvas filter support; polygon masks need at least 3 points. Rotoscoping is not implemented; single-point patch tracking is separate (Video tab).</p>
             </Section>
+            {mask.shape !== 'none' && (
+              <Section title="Animate mask">
+                <p className="text-[11px] text-paper-faint">Add a keyframe at the playhead. Move the playhead, change the value, add another — the matte moves in preview and export.</p>
+                <div className="flex flex-wrap gap-1">
+                  {(mask.shape === 'polygon'
+                    ? (mask.points ?? []).flatMap((_, i) => [
+                        [`mask.p${i}.x`, `Point ${i + 1} X`],
+                        [`mask.p${i}.y`, `Point ${i + 1} Y`],
+                      ] as const)
+                    : ([
+                        ['mask.x', 'Position X'], ['mask.y', 'Position Y'],
+                        ['mask.w', 'Width'], ['mask.h', 'Height'],
+                      ] as const)
+                  ).map(([path, label]) => (
+                    <button key={path} className="chip border border-line text-[10px] text-paper-dim hover:border-signal/50 hover:text-signal"
+                      onClick={() => addKeyframe(path, kfValue(path))} title={`Keyframe ${label} at ${localT.toFixed(2)}s`}>
+                      ◆ {label}
+                    </button>
+                  ))}
+                  <button className="chip border border-line text-[10px] text-paper-dim hover:border-signal/50 hover:text-signal"
+                    onClick={() => addKeyframe('mask.feather', kfValue('mask.feather'))} title="Keyframe feather at the playhead">◆ Feather</button>
+                </div>
+              </Section>
+            )}
             <Section title="Background removal (still images)">
               <button className="btn-ghost w-full justify-center text-[11px]" disabled={bgProgress !== null}
                 onClick={async () => {

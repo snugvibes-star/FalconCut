@@ -7,7 +7,8 @@
 import type { Clip, Project, Transform } from './types';
 import { getMedia, defaultTransform, sourceTimeOf } from './types';
 import { evalKeyframes } from './easing';
-import { resolveEffects, applyPixelOps, drawVignette } from './effects';
+import { resolveEffects, drawVignette } from './effects';
+import { applyPixelOpsFast } from './gl/colorPass';
 import { bakeLut } from './luts';
 import { layoutCaption, drawCaption } from './captions';
 import { drawGenerator } from './generators';
@@ -148,7 +149,7 @@ function drawMediaLayer(p: Project, clip: Clip, t: number, ctx: Ctx2D, resolver:
   const drawH = rect.drawH * tr.scale * (o.extraScale ?? 1);
 
   const fx = resolveEffects(clip, localT, supportsFilter(ctx));
-  const mask = clip.mask;
+  const mask = resolvedMask(clip, localT);
   const useMask = !!mask && mask.shape !== 'none' && (
     mask.shape === 'polygon' ? (mask.points?.length ?? 0) >= 3 : mask.w > 0 && mask.h > 0
   );
@@ -204,7 +205,7 @@ function drawMediaLayer(p: Project, clip: Clip, t: number, ctx: Ctx2D, resolver:
     fctx.drawImage(source, sx, sy, cw, ch, 0, 0, rw, rh);
     fctx.filter = 'none';
     fctx.restore();
-    if (fx.needsPixels) applyPixelOps(fc, fx, supportsFilter(ctx));
+    if (fx.needsPixels) applyPixelOpsFast(fc, fx, supportsFilter(ctx));
     highQualityResample(outCtx);
     outCtx.drawImage(fc, -drawW / 2, -drawH / 2, drawW, drawH);
   } else {
@@ -456,7 +457,7 @@ function applyAdjustmentLayers(p: Project, t: number, ctx: Ctx2D) {
     scratch.ctx.filter = supportsFilter(scratch.ctx) ? fx.filter || 'none' : 'none';
     scratch.ctx.drawImage(ctx.canvas, 0, 0);
     scratch.ctx.filter = 'none';
-    if (fx.needsPixels) applyPixelOps(scratch.canvas, fx, supportsFilter(ctx));
+    if (fx.needsPixels) applyPixelOpsFast(scratch.canvas, fx, supportsFilter(ctx));
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.globalAlpha = Math.max(0, Math.min(1, c.transform?.opacity ?? 1));
@@ -576,6 +577,27 @@ export function renderFrame(p: Project, t: number, ctx: Ctx2D, resolver: MediaRe
   }
   ctx.restore();
   applyAdjustmentLayers(p, t, ctx);
+}
+
+/** Resolve animated mask geometry at a clip-local time. Keyframes are ordinary
+ *  clip keyframes — the same ones the Inspector edits — so preview, thumbnails
+ *  and export all sample the identical matte. */
+export function resolvedMask(clip: Clip, localT: number) {
+  const m = clip.mask;
+  if (!m) return m;
+  const ev = (path: string, base: number) => evalKeyframes(clip.keyframes.filter((k) => k.path === path), localT, base);
+  return {
+    ...m,
+    x: ev('mask.x', m.x),
+    y: ev('mask.y', m.y),
+    w: ev('mask.w', m.w),
+    h: ev('mask.h', m.h),
+    feather: m.feather == null ? m.feather : Math.max(0, ev('mask.feather', m.feather)),
+    points: m.points?.map((p, i) => ({
+      x: ev(`mask.p${i}.x`, p.x),
+      y: ev(`mask.p${i}.y`, p.y),
+    })),
+  };
 }
 
 /** Editor-only overlay (never part of exported pixels). */
