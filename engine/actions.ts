@@ -8,7 +8,7 @@ import { produce } from 'immer';
 import {
   Clip, Effect, Keyframe, Lut, Marker, MediaAsset, MediaAnalysis, Project, Rule, SpeedPoint, StylePack, Tack, Track,
   Transform, Transition, TextData, MotifData, DrawingStroke, TrackData, defaultTransform, defaultTextStyle,
-  consumedSource, detUid, enterDeterministicIds, exitDeterministicIds, getMedia, speedAtLocal, speedPointsOf, sourceTimeOf,
+  consumedSource, detUid, enterDeterministicIds, exitDeterministicIds, forwardSourceTime, getMedia, speedAtLocal, speedPointsOf, sourceTimeOf,
 } from './types';
 
 /** Placement semantics for drops: nearest free gap (legacy), replace under
@@ -31,6 +31,18 @@ export type Action =
   | { type: 'remove_clip'; clipId: string; ripple?: boolean }
   | { type: 'split_clip'; clipId: string; time: number }
   | { type: 'trim_clip'; clipId: string; start?: number; duration?: number; inPoint?: number }
+  /** Slip: slide the SOURCE window inside a clip without moving the clip. */
+  | { type: 'slip_clip'; clipId: string; delta: number }
+  /** Slide: move a clip in time while the clips on both sides absorb the change. */
+  | { type: 'slide_clip'; clipId: string; delta: number }
+  /** Roll: move the single shared cut at one edge of a clip, extending one
+   *  neighbour and trimming the other, so the sequence length is unchanged. */
+  | { type: 'roll_edit'; clipId: string; edge: 'in' | 'out'; delta: number }
+  /** Re-time a clip to a target duration by changing its speed. */
+  | { type: 'rate_stretch'; clipId: string; duration: number }
+  /** Trim one edge. 'out' ripples every later clip on the track by the same
+   *  amount; 'in' keeps the clip's end pinned (a plain in-point trim). */
+  | { type: 'ripple_trim'; clipId: string; edge: 'in' | 'out'; delta: number }
   | { type: 'move_clip'; clipId: string; start?: number; trackId?: string; mode?: PlacementMode }
   | { type: 'set_speed'; clipId: string; speed: number }
   | { type: 'set_speed_ramp'; clipId: string; points: SpeedPoint[] }
@@ -90,6 +102,11 @@ export const ACTION_SCHEMA: Record<Action['type'], string> = {
   remove_clip: 'Delete a clip. ripple=true also closes the gap on its track.',
   split_clip: 'Cut one clip into two at a timeline time. Both halves keep playing the same source.',
   trim_clip: 'Change a clip start/duration/inPoint. Trimming the left edge moves inPoint to keep the picture stable.',
+  slip_clip: 'Slip: shift the footage inside a clip without moving the clip on the timeline. delta in seconds (+ forward in the source, - backward). Stops at the source start/end.',
+  slide_clip: 'Slide: move a clip earlier/later while the neighbouring clips absorb the change, so the track stays gapless. delta in seconds.',
+  roll_edit: 'Roll: move one shared cut. edge "in" moves the cut between the previous clip and this one; edge "out" moves the cut between this clip and the next. One clip gets longer and the other shorter by the same amount. delta in seconds.',
+  rate_stretch: 'Re-time a clip to a target duration in seconds by changing its playback speed (0.1x..8x), so the cut keeps the same in/out frames.',
+  ripple_trim: 'Trim one edge and close the gap. edge "out" changes the clip duration and ripples every later clip on the track by the same amount; edge "in" trims the head and keeps the clip end pinned. delta in seconds (+ longer, - shorter).',
   move_clip: 'Move a clip to a new timeline start or another track.',
   set_speed: 'Change playback speed (0.25..4). Duration adjusts automatically; pitch is preserved on export. Clears any speed ramp.',
   set_speed_ramp: 'Time remap: piecewise-linear speed curve. points = [{t, speed}] with t in clip-local seconds, speed 0.1..8. Video is truly remapped; audio under a ramp plays at the ramp average speed. Media clips only.',
@@ -275,6 +292,107 @@ function splitSpeedPoints(c: Clip, leftDur: number): { left?: SpeedPoint[]; righ
   const right = pts.filter((pt) => pt.t > leftDur + 1e-6).map((pt) => ({ t: pt.t - leftDur, speed: pt.speed }));
   right.unshift({ t: 0, speed: sAt });
   return { left, right };
+}
+
+/* ------------------------------------------------------------------ *
+ * Trim geometry
+ *
+ * Every trim mode below is expressed in TIMELINE seconds on purpose: the
+ * caller (timeline drag, keyboard nudge or an AI tool) never has to reason
+ * about clip speed or a speed ramp. Source limits are converted once, here.
+ * ------------------------------------------------------------------ */
+
+/** Shortest clip a trim may leave behind, in seconds. */
+const MIN_CLIP = 0.04;
+/** Two clips are "on the same cut" within this tolerance. Matches the
+ *  renderer's prevClipOnTrack / nextClipOnTrack tolerance. */
+const CUT_EPS = 0.06;
+
+export interface SourceHeadroom {
+  /** Timeline seconds this clip can grow at its head. */
+  head: number;
+  /** Timeline seconds this clip can grow at its tail. */
+  tail: number;
+  /** Timeline seconds the source window can shift forward (inPoint up). */
+  up: number;
+  /** Timeline seconds the source window can shift backward (inPoint down). */
+  down: number;
+}
+
+/** Unused source still available on each side of the segment a clip consumes.
+ * A reversed clip plays the same source interval backwards, so its head and
+ * tail headroom are mirrored — slipping still moves the window, not the sink. */
+export function sourceHeadroom(p: Project, c: Clip): SourceHeadroom {
+  const media = getMedia(p, c.mediaId);
+  if (c.kind !== 'media' || !media || media.type === 'image') {
+    return { head: Infinity, tail: Infinity, up: Infinity, down: Infinity };
+  }
+  const span = Math.max(0, consumedSource(c));
+  const rate = c.duration > 1e-6 ? span / c.duration : Math.max(0.1, c.speed);
+  const r = Math.max(1e-6, rate);
+  const up = Math.max(0, media.duration - (c.inPoint + span)) / r;
+  const down = Math.max(0, c.inPoint) / r;
+  return c.reversed ? { head: up, tail: down, up, down } : { head: down, tail: up, up, down };
+}
+
+/** The clips touching this one on its own track. Only exact-cut neighbours
+ *  count: a clip across a gap has nothing to roll or slide against. */
+export function neighbourClips(p: Project, c: Clip): { prev?: Clip; next?: Clip } {
+  const same = p.clips.filter((x) => x.trackId === c.trackId && x.id !== c.id);
+  return {
+    prev: same
+      .filter((x) => Math.abs(x.start + x.duration - c.start) <= CUT_EPS)
+      .sort((a, b) => b.start - a.start)[0],
+    next: same
+      .filter((x) => Math.abs(x.start - (c.start + c.duration)) <= CUT_EPS)
+      .sort((a, b) => a.start - b.start)[0],
+  };
+}
+
+/** Move the cut between two adjacent clips by `delta` seconds: `left` grows,
+ *  `right` shortens and re-anchors its in-point on the frame that used to sit
+ *  on the cut, so no picture ever jumps. Returns the delta actually applied
+ *  after clamping to source headroom and the minimum clip length. */
+function moveCut(p: Project, left: Clip, right: Clip, delta: number): number {
+  if (!Number.isFinite(delta) || Math.abs(delta) < 1e-9) return 0;
+  if (left.trackId !== right.trackId) return 0;
+  if (Math.abs(left.start + left.duration - right.start) > CUT_EPS) return 0;
+  // A reversed clip anchors its source window at its tail; re-anchoring its
+  // head would need the reverse mapping, so refuse rather than drift silently.
+  if (left.reversed || right.reversed) return 0;
+  const lh = sourceHeadroom(p, left);
+  const rh = sourceHeadroom(p, right);
+  const maxRight = Math.max(0, Math.min(lh.tail, right.duration - MIN_CLIP));
+  const maxLeft = Math.max(0, Math.min(left.duration - MIN_CLIP, rh.head));
+  const d = clamp(delta, -maxLeft, maxRight);
+  if (Math.abs(d) < 1e-9) return 0;
+
+  const oldRightStart = right.start;
+  // Re-anchor BEFORE the start moves: this is the frame at the new cut.
+  // `sourceTimeOf` clamps local time at the clip start, which would turn a
+  // leftward roll/slide (`d < 0`) into a no-op. `forwardSourceTime` accepts
+  // negative local time, so the incoming source frame moves back with the cut.
+  const newIn = right.kind === 'media' ? Math.max(0, forwardSourceTime(right, d)) : right.inPoint;
+
+  left.duration = left.duration + d;
+  right.start = Math.max(0, oldRightStart + d);
+  right.duration = right.duration - d;
+  right.inPoint = newIn;
+
+  // Clip-local times shift with the head, exactly like a split would.
+  right.keyframes = right.keyframes
+    .filter((k) => k.time >= d - 1e-6)
+    .map((k) => ({ ...k, time: k.time - d }));
+  if (right.text?.words) {
+    right.text.words = right.text.words
+      .filter((w) => w.end > d)
+      .map((w) => ({ ...w, start: Math.max(0, w.start - d), end: w.end - d }));
+  }
+
+  left.keyframes = left.keyframes.filter((k) => k.time <= left.duration + 1e-6);
+  left.fades.out = Math.min(left.fades.out, left.duration / 2);
+  right.fades.in = Math.min(right.fades.in, right.duration / 2);
+  return d;
 }
 
 /** Apply ONE action, returning a new project (structural sharing via immer). */
@@ -484,7 +602,11 @@ export function applyAction(project: Project, action: Action): Project {
           // Forward clips re-anchor at the mapped source position. Reversed
           // clips anchor at the segment end (inPoint), so trimming the head
           // only shortens the run — the anchor must NOT move.
-          if (c.kind === 'media' && !c.reversed) c.inPoint = Math.max(0, sourceTimeOf(c, action.start));
+          // Re-anchor with the original start and `forwardSourceTime`; calling
+          // `sourceTimeOf(c, action.start)` clamps local time at `c.start`,
+          // making a leftward trim (`delta < 0`) leave `inPoint` unchanged and
+          // shift the picture. `forwardSourceTime` accepts negative local time.
+          if (c.kind === 'media' && !c.reversed) c.inPoint = Math.max(0, forwardSourceTime(c, delta));
           c.start = Math.max(0, action.start);
           c.duration = Math.max(0.04, c.duration - delta);
         }
@@ -500,6 +622,124 @@ export function applyAction(project: Project, action: Action): Project {
         // A long fade on a now-short clip leaves almost the whole clip black.
         c.fades.in = Math.min(c.fades.in, c.duration / 2);
         c.fades.out = Math.min(c.fades.out, c.duration / 2);
+        break;
+      }
+      case 'slip_clip': {
+        const c = clip(action.clipId);
+        if (!c || c.kind !== 'media' || !Number.isFinite(action.delta)) break;
+        const hr = sourceHeadroom(p, c);
+        const d = clamp(action.delta, -hr.down, hr.up);
+        if (Math.abs(d) < 1e-9) break;
+        const span = Math.max(0, consumedSource(c));
+        const rate = c.duration > 1e-6 ? span / c.duration : Math.max(0.1, c.speed);
+        c.inPoint = Math.max(0, c.inPoint + d * rate);
+        break;
+      }
+      case 'slide_clip': {
+        const c = clip(action.clipId);
+        if (!c || !Number.isFinite(action.delta)) break;
+        // A pinned track layout is one fixed geometry; nothing may move on it.
+        if (p.tracks.find((t) => t.id === c.trackId)?.layoutLocked) break;
+        const { prev, next } = neighbourClips(p, c);
+        const maxRight = Math.max(0, Math.min(
+          prev ? sourceHeadroom(p, prev).tail : Infinity,
+          next ? next.duration - MIN_CLIP : Infinity,
+        ));
+        const maxLeft = Math.max(0, Math.min(
+          prev ? prev.duration - MIN_CLIP : Infinity,
+          next ? sourceHeadroom(p, next).head : Infinity,
+        ));
+        const d = clamp(action.delta, -maxLeft, maxRight);
+        if (Math.abs(d) < 1e-9) break;
+        // The previous clip grows into the space this clip leaves behind.
+        if (prev) {
+          prev.duration = prev.duration + d;
+          prev.keyframes = prev.keyframes.filter((k) => k.time <= prev.duration + 1e-6);
+          prev.fades.out = Math.min(prev.fades.out, prev.duration / 2);
+        }
+        c.start = Math.max(0, c.start + d);
+        // The next clip gives up (or gains) the same amount at its head.
+        if (next) {
+          const oldNextStart = next.start;
+          // `sourceTimeOf` clamps local time at `next.start`, which made
+          // leftward slide (`d < 0`) leave `next.inPoint` unchanged.
+          const newIn = next.kind === 'media' && !next.reversed
+            ? Math.max(0, forwardSourceTime(next, d))
+            : next.inPoint;
+          next.start = Math.max(0, oldNextStart + d);
+          next.duration = Math.max(MIN_CLIP, next.duration - d);
+          next.inPoint = newIn;
+          next.keyframes = next.keyframes
+            .filter((k) => k.time >= d - 1e-6)
+            .map((k) => ({ ...k, time: k.time - d }));
+          next.fades.in = Math.min(next.fades.in, next.duration / 2);
+        }
+        break;
+      }
+      case 'roll_edit': {
+        const c = clip(action.clipId);
+        if (!c || !Number.isFinite(action.delta)) break;
+        if (p.tracks.find((t) => t.id === c.trackId)?.layoutLocked) break;
+        const { prev, next } = neighbourClips(p, c);
+        if (action.edge === 'in') {
+          if (!prev) break;
+          moveCut(p, prev, c, action.delta);
+        } else {
+          if (!next) break;
+          moveCut(p, c, next, action.delta);
+        }
+        break;
+      }
+      case 'rate_stretch': {
+        const c = clip(action.clipId);
+        if (!c || c.kind !== 'media' || !Number.isFinite(action.duration)) break;
+        const span = Math.max(0, consumedSource(c));
+        if (!(span > 0) || c.duration <= 1e-6) break;
+        const target = Math.max(MIN_CLIP, action.duration);
+        const speed = clamp(span / target, 0.1, 8);
+        const ratio = (span / speed) / c.duration;
+        c.speed = speed;
+        c.speedPoints = undefined;
+        c.duration = span / speed;
+        for (const k of c.keyframes) k.time *= ratio;
+        if (c.text?.words) for (const w of c.text.words) { w.start *= ratio; w.end *= ratio; }
+        c.fades = { in: c.fades.in * ratio, out: c.fades.out * ratio };
+        break;
+      }
+      case 'ripple_trim': {
+        const c = clip(action.clipId);
+        if (!c || !Number.isFinite(action.delta)) break;
+        if (p.tracks.find((t) => t.id === c.trackId)?.layoutLocked) break;
+        const hr = sourceHeadroom(p, c);
+        if (action.edge === 'out') {
+          // Grow or shrink the tail, then move everything after it so the
+          // track stays gapless — the whole point of a ripple trim.
+          const d = clamp(action.delta, -(c.duration - MIN_CLIP), Math.max(0, hr.tail));
+          if (Math.abs(d) < 1e-9) break;
+          const oldEnd = c.start + c.duration;
+          c.duration = c.duration + d;
+          shiftFollowing(p, [c.trackId], oldEnd, d, true);
+          for (const m of p.markers) if (m.time > oldEnd + 1e-6) m.time += d;
+          c.fades.out = Math.min(c.fades.out, c.duration / 2);
+          c.keyframes = c.keyframes.filter((k) => k.time <= c.duration + 1e-6);
+        } else {
+          // In-point trim: the end stays where it is, so downstream is untouched.
+          const d = clamp(action.delta, -(c.duration - MIN_CLIP), Math.max(0, hr.head));
+          if (Math.abs(d) < 1e-9) break;
+          // `sourceTimeOf` clamps local time at `c.start`, which made
+          // `d < 0` leave `inPoint` unchanged. `forwardSourceTime` accepts
+          // negative local time, so head-trimming left re-anchors the source.
+          const newIn = c.kind === 'media' && !c.reversed
+            ? Math.max(0, forwardSourceTime(c, d))
+            : c.inPoint;
+          c.start = Math.max(0, c.start + d);
+          c.duration = Math.max(MIN_CLIP, c.duration - d);
+          c.inPoint = newIn;
+          c.keyframes = c.keyframes
+            .filter((k) => k.time >= d - 1e-6)
+            .map((k) => ({ ...k, time: k.time - d }));
+          c.fades.in = Math.min(c.fades.in, c.duration / 2);
+        }
         break;
       }
       case 'move_clip': {
@@ -880,7 +1120,10 @@ export function applyAction(project: Project, action: Action): Project {
         break;
       }
     }
-    p.updatedAt = Date.now();
+    // `applyActions` stamps `updatedAt` once for the whole batch. Standalone
+    // `applyAction` callers get a deterministic document; no-op actions no
+    // longer advance `updatedAt`. `applyActions` sets it below.
+    p.updatedAt = project.updatedAt;
     });
   } finally {
     exitDeterministicIds();
@@ -891,6 +1134,7 @@ export function applyAction(project: Project, action: Action): Project {
 export function applyActions(project: Project, actions: Action[]): Project {
   let p = project;
   for (const a of actions) p = applyAction(p, a);
+  if (actions.length) p = { ...p, updatedAt: Date.now() };
   return p;
 }
 
