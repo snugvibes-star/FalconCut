@@ -15,6 +15,7 @@ import {
 } from '../../engine';
 import { runTool, type ToolResult } from '../../tools/registry';
 import { isolateVoice } from '../../analysis/voiceIsolation';
+import { splitStems as splitStemArrays } from '../../analysis/stemSplit';
 import { loadBackgroundModel, removeBackground } from '../../analysis/segmentation';
 import { lintProject, type LintReport } from '../../quality/lint';
 import { getPack } from '../../styles/packs';
@@ -135,6 +136,8 @@ interface State {
   extractAudioStreams: (clipId: string) => Promise<number>;
   /** Real DSP voice isolation → derived WAV asset, same path in preview/export. */
   isolateVoice: (clipId: string, opts?: { reduction?: number; noiseWindow?: number }) => Promise<'ok' | 'no-clip' | 'no-buffer' | 'undecodable'>;
+  /** DSP vocal / instrumental split → two derived WAV assets on audio tracks. */
+  splitStems: (clipId: string, opts?: { removal?: number }) => Promise<'ok' | 'no-clip' | 'no-buffer' | 'undecodable'>;
   /** Raise project output resolution with high-quality resampling + mild
    * sharpen. Honest: no new detail is invented (no AI super-resolution). */
   upscaleOutput: (factor: 2 | 4) => void;
@@ -843,6 +846,60 @@ export const useStore = create<State>()((set, get) => {
       ];
       get().commit(actions, `Voice isolation — ${asset.name}`);
       get().analyze(id);
+      return 'ok';
+    },
+
+    async splitStems(clipId, opts) {
+      const s = get();
+      const clip = s.project.clips.find((c) => c.id === clipId);
+      const asset = clip ? getMedia(s.project, clip.mediaId) : undefined;
+      if (!clip || !asset || !clip.mediaId) return 'no-clip';
+      const buffer = s.pool.getBuffer(clip.mediaId);
+      if (!buffer) return s.pool.decodeFailedFor(clip.mediaId) ? 'undecodable' : 'no-buffer';
+      const left = buffer.getChannelData(0);
+      const right = buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : null;
+      const parts = splitStemArrays(left, right, {
+        sampleRate: buffer.sampleRate,
+        removal: opts?.removal ?? 0.85,
+      });
+      const makeBuffer = (a: Float32Array, b: Float32Array) => {
+        const out = new AudioBuffer({ length: a.length, numberOfChannels: 2, sampleRate: buffer.sampleRate });
+        out.copyToChannel(a, 0);
+        out.copyToChannel(b, 1);
+        return out;
+      };
+      const vocalBuf = makeBuffer(parts.vocalsL, parts.vocalsR);
+      const instBuf = makeBuffer(parts.instrumentalL, parts.instrumentalR);
+      const vocalWav = encodeWAV(vocalBuf);
+      const instWav = encodeWAV(instBuf);
+      const base = asset.name.replace(/\.[^.]+$/, '');
+      const vocalId = uid('media'), instId = uid('media');
+      const vocalKey = `media_${vocalId}`, instKey = `media_${instId}`;
+      await putBlob(vocalKey, vocalWav);
+      await putBlob(instKey, instWav);
+      const mk = (id: string, key: string, name: string, wav: Blob, buf: AudioBuffer): MediaAsset => ({
+        id, name, type: 'audio', duration: buf.duration, width: 0, height: 0, hasAudio: true,
+        blobKey: key, mime: 'audio/wav', size: wav.size, source: 'reference',
+        derivedFrom: clip.mediaId, op: 'stem-split', opParams: { removal: opts?.removal ?? 0.85 },
+      });
+      const vocalAsset = mk(vocalId, vocalKey, `${base} (vocals).wav`, vocalWav, vocalBuf);
+      const instAsset = mk(instId, instKey, `${base} (instrumental).wav`, instWav, instBuf);
+      await s.pool.register(vocalAsset, vocalWav);
+      await s.pool.register(instAsset, instWav);
+
+      const actions: Action[] = [{ type: 'add_media', asset: vocalAsset }, { type: 'add_media', asset: instAsset }];
+      const trackIds = get().project.tracks.filter((t) => t.kind === 'audio' && !t.locked).map((t) => t.id);
+      if (trackIds.length < 2) {
+        const extra = uid('trk');
+        actions.push({ type: 'add_track', track: { id: extra, kind: 'audio', name: `A${trackIds.length + 1}` } });
+        trackIds.push(extra);
+      }
+      const inPoint = Math.max(0, Math.min(clip.inPoint, buffer.duration - 0.05));
+      actions.push({ type: 'add_clip', clip: { trackId: trackIds[0], mediaId: vocalId, start: clip.start, duration: clip.duration, inPoint, volume: 1 } });
+      actions.push({ type: 'add_clip', clip: { trackId: trackIds[1], mediaId: instId, start: clip.start, duration: clip.duration, inPoint, volume: 1 } });
+      // The original stays on the timeline; muting it prevents doubled sound.
+      actions.push({ type: 'set_clip_props', clipId: clip.id, patch: { volume: 0 } });
+      get().commit(actions, `Split stems — ${asset.name}`, 'human');
       return 'ok';
     },
 

@@ -321,6 +321,26 @@ export function AudioPage() {
     } finally { setBusy(null); }
   };
 
+  const splitStems = async () => {
+    const s = useStore.getState();
+    let clipId = s.selection.find((id) => s.project.clips.some((c) => c.id === id));
+    if (!clipId) {
+      const active = s.project.clips.find((c) => s.playhead >= c.start && s.playhead < c.start + c.duration
+        && (() => { const m = getMedia(s.project, c.mediaId); return !!m && (m.type === 'audio' || m.hasAudio); })());
+      clipId = active?.id;
+    }
+    if (!clipId) { toast('Select an audio or video clip with music first', 'info'); return; }
+    setBusy('stems');
+    try {
+      const result = await s.splitStems(clipId, { removal: 0.85 });
+      toast(result === 'ok'
+        ? 'Vocals and instrumental written as two WAV clips. The original is muted, not deleted — unmute it any time.'
+        : result === 'no-buffer' ? 'Audio is still decoding — try again in a moment'
+          : result === 'no-clip' ? 'That clip has no usable audio' : 'This container cannot be decoded in the browser',
+      result === 'ok' ? 'success' : 'error');
+    } finally { setBusy(null); }
+  };
+
   return (
     <div className="h-full flex flex-col bg-ink-950">
       {/* top strip: wraps on narrow screens instead of clipping the last tool */}
@@ -339,6 +359,10 @@ export function AudioPage() {
           <button type="button" className={toolBtn} disabled={busy !== null} onClick={() => void isolateVoice()}
             title="Spectral noise suppression on the selected clip — writes a real cleaned WAV used by preview and export. Not AI stem separation.">
             Isolate voice
+          </button>
+          <button type="button" className={toolBtn} disabled={busy !== null} onClick={() => void splitStems()}
+            title="Split centre vocals from the instrumental into two real WAV clips on separate audio tracks. Fast DSP karaoke-style separation — not a heavy ML Demucs model, no download or key.">
+            Split stems
           </button>
           <span title={hasAudioMedia ? 'Balance music under dialogue' : 'Import music first'}>
             <button

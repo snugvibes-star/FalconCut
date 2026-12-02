@@ -73,7 +73,7 @@ export interface MediaAsset {
   source: 'file' | 'demo' | 'stock' | 'reference';
   /** Derived assets keep a link to their source and the operation used. */
   derivedFrom?: string;
-  op?: 'voice-isolation' | 'background-removal' | 'upscale' | 'extract-audio';
+  op?: 'voice-isolation' | 'background-removal' | 'upscale' | 'extract-audio' | 'stem-split';
   opParams?: Record<string, number | string>;
 }
 
