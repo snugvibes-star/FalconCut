@@ -160,16 +160,48 @@ function placeClip(p: Project, c: Clip, mode?: PlacementMode): void {
   if (!mode || mode === 'snap') return;
   const end = c.start + c.duration;
   if (mode === 'insert') {
+    // Real insert semantics: a clip spanning the insertion point is split
+    // there first, then the tail plus every later clip on this track shift
+    // right by the inserted duration. Without the split, two clips overlap on
+    // one track and the later one swallows clicks in preview.
+    const insertStart = c.start;
+    const insertDuration = c.duration;
+    for (const o of [...p.clips]) {
+      if (o.id === c.id || o.trackId !== c.trackId) continue;
+      const oe = o.start + o.duration;
+      if (o.start < insertStart - 1e-6 && oe > insertStart + 1e-6) {
+        const next = applyAction(p as Project, { type: 'split_clip', clipId: o.id, time: insertStart });
+        p.clips = next.clips;
+      }
+    }
     for (const o of p.clips) {
-      if (o.id === c.id || o.trackId !== c.trackId || o.start < c.start - 1e-6) continue;
-      o.start += c.duration;
+      if (o.id === c.id || o.trackId !== c.trackId) continue;
+      if (o.start >= insertStart - 1e-6) o.start += insertDuration;
     }
     return;
   }
   for (const o of [...p.clips]) {
     if (o.id === c.id || o.trackId !== c.trackId) continue;
+    const originalEnd = o.start + o.duration;
+    if (originalEnd <= c.start + 1e-6 || o.start >= end - 1e-6) continue;
+    // A clip spanning BOTH edges must not lose its tail. Split at `end`
+    // first, keep the left part trimmed to `c.start`, and preserve the right
+    // part `[end, originalEnd]`. The previous `o.start < c.start` branch
+    // truncated at `c.start` and discarded `end..originalEnd`.
+    if (o.start < c.start - 1e-6 && originalEnd > end + 1e-6) {
+      const next = applyAction(p as Project, { type: 'split_clip', clipId: o.id, time: end });
+      p.clips = next.clips;
+      const left = p.clips.find((x) => x.id === o.id);
+      if (left) {
+        left.duration = Math.max(0.04, c.start - left.start);
+        left.transitionOut = undefined;
+        left.fades.out = 0;
+        left.keyframes = left.keyframes.filter((k) => k.time <= left.duration + 1e-6);
+        if (left.speedPoints) left.speedPoints = splitSpeedPoints(left, left.duration).left;
+      }
+      continue;
+    }
     const oe = o.start + o.duration;
-    if (oe <= c.start + 1e-6 || o.start >= end - 1e-6) continue;
     if (o.start >= c.start - 1e-6 && oe <= end + 1e-6) {
       p.clips = p.clips.filter((x) => x.id !== o.id);
     } else if (o.start < c.start) {
@@ -509,8 +541,7 @@ export function applyAction(project: Project, action: Action): Project {
         // Ripple insert: shift everything on the target track that starts at
         // or after the insert point right by the new clip's duration, so the
         // new clip lands exactly where asked instead of being clamped into a
-        // far-away gap. Callers must have split any clip SPANNING the point
-        // first (the freeze-frame flow does).
+        // far-away gap. `placeClip` splits any clip SPANNING the point first.
         const mode = action.mode ?? (action.ripple ? 'insert' : undefined);
         const created = normalizeClip(p, action.clip, mode);
         p.clips.push(created);
@@ -615,7 +646,11 @@ export function applyAction(project: Project, action: Action): Project {
         if (action.inPoint != null && action.start == null && Number.isFinite(action.inPoint)) c.inPoint = Math.max(0, action.inPoint);
         if (action.duration != null && Number.isFinite(action.duration)) c.duration = Math.max(0.04, action.duration);
         if (media && c.kind === 'media' && media.type !== 'image') {
-          const maxDur = (media.duration - c.inPoint) / c.speed;
+          // Source headroom is measured in TIMELINE seconds and honors speed
+          // ramps + `consumedSource`, not `media.duration / c.speed` on a
+          // constant-`c.speed` assumption. `c.duration + tail` is the longest
+          // this clip can grow without consuming past the end of source.
+          const maxDur = c.duration + sourceHeadroom(p, c).tail;
           c.duration = Math.min(c.duration, Math.max(0.04, maxDur));
         }
         c.keyframes = c.keyframes.filter((k) => k.time <= c.duration + 0.001);

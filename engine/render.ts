@@ -529,6 +529,18 @@ export function renderFrame(p: Project, t: number, ctx: Ctx2D, resolver: MediaRe
   const s = cw / p.settings.width;
   ctx.save();
   ctx.setTransform(1, 0, 0, 1, 0, 0);
+  // Start from a known-clean state every frame. A caller that reuses a canvas
+  // (preview re-renders in place; exporters reuse `ctx` across frames) must
+  // never inherit `globalAlpha`, composite mode, filter, line dash, text
+  // alignment, or stale pixels from a previous frame. Clear before painting
+  // the background so a transparent background can't accumulate old frames.
+  ctx.globalAlpha = 1;
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.filter = 'none';
+  ctx.setLineDash?.([]);
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+  ctx.clearRect(0, 0, cw, chh);
   highQualityResample(ctx);
   ctx.fillStyle = p.settings.background || '#000';
   ctx.fillRect(0, 0, cw, chh);
@@ -547,10 +559,13 @@ export function renderFrame(p: Project, t: number, ctx: Ctx2D, resolver: MediaRe
         // Text/title clips honour in/out transitions too: they fade over the
         // transition duration instead of popping hard onto the frame. The
         // renderer is shared by preview and export, so this is burned in.
-        let alpha = 1;
+        // `transform.opacity` (and its keyframes) must match overlay hit-
+        // testing in `rectFor`: invisible text is not rendered or clickable.
+        const tr = resolvedTransform(clip, local);
+        let alpha = Math.max(0, Math.min(1, tr.opacity));
         if (clip.transitionIn?.duration) alpha = Math.min(alpha, Math.max(0, local / clip.transitionIn.duration));
         if (clip.transitionOut?.duration) alpha = Math.min(alpha, Math.max(0, (clip.duration - local) / clip.transitionOut.duration));
-        if (alpha > 0.01) {
+        if (alpha > 0.003) {
           ctx.save();
           ctx.globalAlpha *= alpha * alpha * (3 - 2 * alpha);
           if (clip.blendMode && clip.blendMode !== 'normal') ctx.globalCompositeOperation = clip.blendMode;
