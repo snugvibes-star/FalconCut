@@ -23,15 +23,30 @@ export interface BuiltBundle {
   skipped: string[];
 }
 
-/** Base64 with chunked string building so large files do not hit call-stack limits. */
+/** Base64 data URL for a media blob.
+ *
+ * In the browser use FileReader: it encodes natively without materializing the
+ * whole file as a JS binary string plus a second btoa string (the old path
+ * needed ~2.7x the file size in transient memory, which is what makes a
+ * 100 MB+ bundle fail on low-RAM devices). The chunked fallback keeps Node
+ * tests and non-browser hosts working. */
 async function toDataUrl(blob: Blob): Promise<string> {
-  const buf = new Uint8Array(await blob.arrayBuffer());
+  const typed = blob.type ? blob : new Blob([blob], { type: 'application/octet-stream' });
+  if (typeof FileReader !== 'undefined') {
+    return await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = () => reject(reader.error ?? new Error('Could not read media for the bundle.'));
+      reader.readAsDataURL(typed);
+    });
+  }
+  const buf = new Uint8Array(await typed.arrayBuffer());
   let binary = '';
   const CHUNK = 0x8000;
   for (let i = 0; i < buf.length; i += CHUNK) {
     binary += String.fromCharCode(...buf.subarray(i, i + CHUNK));
   }
-  return `data:${blob.type || 'application/octet-stream'};base64,${btoa(binary)}`;
+  return `data:${typed.type};base64,${btoa(binary)}`;
 }
 
 function fromDataUrl(url: string): Blob {

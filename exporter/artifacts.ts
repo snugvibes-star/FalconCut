@@ -13,7 +13,12 @@ export function downloadBlob(blob: Blob, name: string) {
   const a = document.createElement('a');
   a.href = url;
   a.download = name.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_');
-  a.click();
+  // A detached anchor is unreliable for very large blobs in some browsers.
+  // Attach it for the click, then remove it; revoke later so the download
+  // has time to consume the object URL.
+  a.style.display = 'none';
+  document.body.appendChild(a);
+  try { a.click(); } finally { a.remove(); }
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
