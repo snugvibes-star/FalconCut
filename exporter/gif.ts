@@ -109,13 +109,16 @@ export async function projectGIF(
     if (signal?.aborted) throw Object.assign(new Error('GIF export cancelled.'), { name: 'AbortError' });
 
     // Global palette from the middle frame — one quantization, consistent look.
-    const midData = await captureFrame(start + (frameCount / 2) * step);
+    // Use the same integer index the loop reuses it for: with an odd frameCount
+    // `frameCount / 2` is a half step off `Math.floor(frameCount / 2)`.
+    const midIndex = Math.floor(frameCount / 2);
+    const midData = await captureFrame(start + midIndex * step);
     const palette = quantize(midData, 256, { format: 'rgb565' });
 
     const encoder = GIFEncoder();
     for (let i = 0; i < frameCount; i++) {
       if (signal?.aborted) throw Object.assign(new Error('GIF export cancelled.'), { name: 'AbortError' });
-      const rgba = i === Math.floor(frameCount / 2) ? midData : await captureFrame(start + i * step);
+      const rgba = i === midIndex ? midData : await captureFrame(start + i * step);
       const index = applyPalette(rgba, palette, 'rgb565');
       encoder.writeFrame(index, width, height, { palette, delay: Math.max(20, Math.round(step * 1000)) });
       onProgress?.((i + 1) / frameCount);

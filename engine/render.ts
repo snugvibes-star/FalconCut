@@ -216,6 +216,10 @@ function drawMediaLayer(p: Project, clip: Clip, t: number, ctx: Ctx2D, resolver:
     outCtx.beginPath();
     outCtx.rect(-drawW / 2, -drawH / 2, drawW, drawH);
     outCtx.clip();
+    // drawVignette paints in top-left space. This context's origin is the
+    // layer CENTER, so without the translate the gradient landed in the
+    // bottom-right quadrant and the fill missed the clip rect.
+    outCtx.translate(-drawW / 2, -drawH / 2);
     drawVignette(outCtx, drawW, drawH, fx.vignette);
     outCtx.restore();
   }
@@ -458,9 +462,15 @@ function applyAdjustmentLayers(p: Project, t: number, ctx: Ctx2D) {
     scratch.ctx.drawImage(ctx.canvas, 0, 0);
     scratch.ctx.filter = 'none';
     if (fx.needsPixels) applyPixelOpsFast(scratch.canvas, fx, supportsFilter(ctx));
+    // Vignette is a separate radial overlay in the media path; the adjustment
+    // pass used to drop it entirely. Scratch is canvas-sized, origin top-left.
+    if (fx.vignette > 0.01) drawVignette(scratch.ctx, w, h, fx.vignette);
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.globalAlpha = Math.max(0, Math.min(1, c.transform?.opacity ?? 1));
+    // Opacity is keyframable on any clip: resolve it at local time instead of
+    // reading only the base transform.
+    const adjTr = resolvedTransform(c, localT);
+    ctx.globalAlpha = Math.max(0, Math.min(1, adjTr.opacity));
     if (c.blendMode && c.blendMode !== 'normal') ctx.globalCompositeOperation = c.blendMode;
     highQualityResample(ctx);
     ctx.drawImage(scratch.canvas, 0, 0);
@@ -607,7 +617,9 @@ export function resolvedMask(clip: Clip, localT: number) {
     y: ev('mask.y', m.y),
     w: ev('mask.w', m.w),
     h: ev('mask.h', m.h),
-    feather: m.feather == null ? m.feather : Math.max(0, ev('mask.feather', m.feather)),
+    // Evaluate against 0 when the base is unset: a `mask.feather` keyframe on a
+    // mask created without an explicit feather used to be silently ignored.
+    feather: Math.max(0, ev('mask.feather', m.feather ?? 0)),
     points: m.points?.map((p, i) => ({
       x: ev(`mask.p${i}.x`, p.x),
       y: ev(`mask.p${i}.y`, p.y),

@@ -22,21 +22,44 @@ function srtTime(t: number): string {
   return `${String(Math.floor(ms / 3_600_000)).padStart(2, '0')}:${String(Math.floor(ms / 60_000) % 60).padStart(2, '0')}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')},${String(ms % 1000).padStart(3, '0')}`;
 }
 
-export function projectSRT(project: Project): string {
-  return project.clips.filter((c) => c.text?.role === 'caption' && !project.tracks.find((t) => t.id === c.trackId)?.hidden)
-    .sort((a, b) => a.start - b.start)
-    .map((c, i) => `${i + 1}\n${srtTime(c.start)} --> ${srtTime(c.start + c.duration)}\n${c.text!.text.replace(/\r\n/g, '\n').trim()}\n`)
+/** Cue body for SRT/VTT. Both formats use a BLANK LINE as the cue separator, so
+ *  an empty line inside a caption would split it into two broken cues. Normalize
+ *  every line ending (CR-only included), trim each line and drop empty ones. */
+function cueText(text: string): string {
+  return text
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0)
     .join('\n');
+}
+
+/** WebVTT cue text is parsed for markup, so `&`, `<` and `>` must be escaped. */
+function vttCueText(text: string): string {
+  return cueText(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function captionCues(project: Project) {
+  return project.clips
+    .filter((c) => c.text?.role === 'caption' && !project.tracks.find((t) => t.id === c.trackId)?.hidden)
+    .sort((a, b) => a.start - b.start);
+}
+
+export function projectSRT(project: Project): string {
+  const cues = captionCues(project)
+    .map((c) => ({ start: c.start, end: c.start + c.duration, text: cueText(c.text!.text) }))
+    .filter((c) => c.text.length > 0);
+  return cues.map((c, i) => `${i + 1}\n${srtTime(c.start)} --> ${srtTime(c.end)}\n${c.text}\n`).join('\n');
 }
 
 /** WebVTT export of the caption track — accepted by YouTube, Vimeo and most editors. */
 export function projectVTT(project: Project): string {
-  const cues = project.clips
-    .filter((c) => c.text?.role === 'caption' && !project.tracks.find((t) => t.id === c.trackId)?.hidden)
-    .sort((a, b) => a.start - b.start);
+  const cues = captionCues(project)
+    .map((c) => ({ start: c.start, end: c.start + c.duration, text: vttCueText(c.text!.text) }))
+    .filter((c) => c.text.length > 0);
   if (!cues.length) return '';
   const t = (s: number) => srtTime(s).replace(',', '.');
-  return `WEBVTT\n\n${cues.map((c) => `${t(c.start)} --> ${t(c.start + c.duration)}\n${c.text!.text.replace(/\r\n/g, '\n').trim()}`).join('\n\n')}\n`;
+  return `WEBVTT\n\n${cues.map((c) => `${t(c.start)} --> ${t(c.end)}\n${c.text}`).join('\n\n')}\n`;
 }
 
 /** Decode each audible source once, including explicitly chosen MP4 tracks.

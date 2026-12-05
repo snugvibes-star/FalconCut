@@ -36,11 +36,14 @@ async function seekFrame(el: HTMLVideoElement, t: number): Promise<void> {
 /** One <video> per visual asset, reused across frames (never touches preview). */
 const videoByAsset = new Map<string, HTMLVideoElement>();
 function videoFor(asset: { blobKey?: string; name: string; duration?: number }, loadBlob: BlobLoader): HTMLVideoElement {
-  let el = videoByAsset.get(asset.name);
+  // Key by blobKey, not name: two different assets can share a filename, and
+  // a name-keyed cache silently rendered the last one for both.
+  const key = asset.blobKey ?? asset.name;
+  let el = videoByAsset.get(key);
   if (!el) {
     el = document.createElement('video');
     el.muted = true; el.playsInline = true; el.preload = 'auto';
-    videoByAsset.set(asset.name, el);
+    videoByAsset.set(key, el);
   }
   return el;
 }

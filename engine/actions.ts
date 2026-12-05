@@ -827,9 +827,32 @@ export function applyAction(project: Project, action: Action): Project {
       case 'set_transform': {
         const c = clip(action.clipId);
         if (!c) break;
+        // Sanitize before writing: a NaN/Infinity or an over-1 crop total from
+        // a stale AI action silently makes a clip invisible (drawW becomes
+        // NaN) or unmatchable by the overlay. Transform fields are all
+        // numbers, so non-numeric values are dropped.
+        const patch: Partial<Transform> = {};
+        for (const [k, v] of Object.entries(action.patch)) {
+          if (typeof v === 'number' && Number.isFinite(v)) (patch as Record<string, number>)[k] = v;
+        }
+        for (const k of ['cropL', 'cropR', 'cropT', 'cropB'] as const) {
+          if (patch[k] != null) patch[k] = clamp(patch[k]!, 0, 1);
+        }
+        // Keep at least 5% of the frame on each axis.
+        const fitCrop = (a: 'cropL' | 'cropT', b: 'cropR' | 'cropB') => {
+          const av = patch[a] ?? c.transform[a], bv = patch[b] ?? c.transform[b];
+          const excess = av + bv - 0.95;
+          if (excess <= 0) return;
+          const aPatched = patch[a] != null, bPatched = patch[b] != null;
+          if (aPatched && bPatched) { patch[a] = Math.max(0, av - excess / 2); patch[b] = Math.max(0, bv - excess / 2); }
+          else if (aPatched) patch[a] = Math.max(0, av - excess);
+          else if (bPatched) patch[b] = Math.max(0, bv - excess);
+        };
+        fitCrop('cropL', 'cropR');
+        fitCrop('cropT', 'cropB');
         const peers = lockedPeers(p, c);
         // One edit updates the whole pinned layout, not just the clicked split.
-        for (const target of peers.length ? peers : [c]) Object.assign(target.transform, action.patch);
+        for (const target of peers.length ? peers : [c]) Object.assign(target.transform, patch);
         break;
       }
       case 'set_clip_props': {
@@ -907,8 +930,10 @@ export function applyAction(project: Project, action: Action): Project {
         const c = clip(action.clipId);
         if (c && lockedPeers(p, c).length) break;
         const k = c?.keyframes.find((x) => x.id === action.keyframeId);
-        if (k) {
-          if (action.time != null) k.time = Math.max(0, action.time);
+        if (k && c) {
+          // Mirror add_keyframe: a keyframe outside the clip never evaluates,
+          // and `evalKeyframes` would silently shift interpolation/base.
+          if (action.time != null) k.time = clamp(action.time, 0, c.duration);
           if (action.value != null) k.value = action.value;
           if (action.easing) k.easing = action.easing;
         }
@@ -921,7 +946,12 @@ export function applyAction(project: Project, action: Action): Project {
       }
       case 'clear_keyframes': {
         const c = clip(action.clipId);
-        if (c) c.keyframes = lockedPeers(p, c).length ? [] : (action.path ? c.keyframes.filter((k) => k.path !== action.path) : []);
+        // Pinned layout has no animated geometry: refuse, like add/update/
+        // remove_keyframe. The old ternary was inverted and cleared ALL
+        // keyframes when the track was pinned, and only the named path
+        // otherwise.
+        if (!c || lockedPeers(p, c).length) break;
+        c.keyframes = action.path ? c.keyframes.filter((k) => k.path !== action.path) : [];
         break;
       }
       case 'add_text': {

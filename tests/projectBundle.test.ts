@@ -22,12 +22,18 @@ describe('portable project bundles', () => {
     expect(isProjectBundle(JSON.parse(text))).toBe(true);
 
     const restoredStore = new Map<string, Blob>();
+    // An existing project on this device already owns `media_test`.
+    restoredStore.set('media_test', new Blob([new Uint8Array([9])]));
     const put = async (key: string, value: Blob) => { restoredStore.set(key, value); };
     const file = new File([blob], 'bundle.falconcut.json', { type: 'application/json' });
     const result = await restoreProjectBundle(file, put);
     expect(result.restored).toBe(1);
     expect(result.project.name).toBe('Bundle test');
-    expect(Array.from(new Uint8Array(await restoredStore.get('media_test')!.arrayBuffer()))).toEqual([1, 2, 3, 4]);
+    const newKey = result.project.media[0].blobKey!;
+    expect(newKey).not.toBe('media_test');
+    expect(Array.from(new Uint8Array(await restoredStore.get(newKey)!.arrayBuffer()))).toEqual([1, 2, 3, 4]);
+    // The pre-existing blob is untouched.
+    expect(Array.from(new Uint8Array(await restoredStore.get('media_test')!.arrayBuffer()))).toEqual([9]);
   });
 
   it('skips oversized sources with a clear warning instead of failing', async () => {

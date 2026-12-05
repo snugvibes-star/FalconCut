@@ -192,8 +192,6 @@ export function applyPixelOps(canvas: HTMLCanvasElement | OffscreenCanvas, r: Re
   const ctx = canvas.getContext('2d', { willReadFrequently: true }) as CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
   const w = canvas.width, h = canvas.height;
   if (!w || !h) return;
-  const img = ctx.getImageData(0, 0, w, h);
-  const d = img.data;
   const temp = r.temperature; // -1..1
   const tr = temp > 0 ? temp * 28 : temp * 10;
   const tb = temp > 0 ? -temp * 22 : -temp * 30;
@@ -204,6 +202,40 @@ export function applyPixelOps(canvas: HTMLCanvasElement | OffscreenCanvas, r: Re
   const chroma = r.chroma;
   const neg = r.negate; // 0..1 invert blend
   const norm = r.normalize; // 0..1 contrast-stretch blend
+  // Hoist everything the per-pixel loop reads off `r`: object property loads
+  // inside a 1080p loop are a measurable cost on low-end CPUs.
+  const lgg = r.lgg;
+  const curves = r.curves;
+  const lut = r.lut?.baked ? r.lut : undefined;
+  const hsl = r.hsl;
+  const hslLen = hsl?.length ?? 0;
+  const creative = r.rgbSplit > 0 || r.glow > 0 || r.noise > 0 || r.pixelate > 0;
+  const anyWork = doFallback || temp !== 0 || !!lgg || neg > 0 || norm > 0.001 || !!curves
+    || hslLen > 0 || !!lut || !!chroma || creative || r.sharpen > 0.01;
+  if (!anyWork) return;
+
+  const img = ctx.getImageData(0, 0, w, h);
+  const d = img.data;
+
+  // Precompute loop-invariant pieces of each op.
+  const lgG0 = lgg ? lgg.gain[0] : 0, lgG1 = lgg ? lgg.gain[1] : 0, lgG2 = lgg ? lgg.gain[2] : 0;
+  const lgL0 = lgg ? lgg.lift[0] * 255 : 0, lgL1 = lgg ? lgg.lift[1] * 255 : 0, lgL2 = lgg ? lgg.lift[2] * 255 : 0;
+  const lgP0 = lgg ? 1 / Math.max(0.05, lgg.gamma[0]) : 0;
+  const lgP1 = lgg ? 1 / Math.max(0.05, lgg.gamma[1]) : 0;
+  const lgP2 = lgg ? 1 / Math.max(0.05, lgg.gamma[2]) : 0;
+  const c0 = curves?.[0], c1 = curves?.[1], c2 = curves?.[2];
+  const lutTable = lut?.baked, lutStrength = lut?.strength ?? 0;
+  const bandCenter = new Float64Array(hslLen), bandH = new Float64Array(hslLen);
+  const bandS = new Float64Array(hslLen), bandL = new Float64Array(hslLen);
+  for (let i = 0; i < hslLen; i++) {
+    bandCenter[i] = hsl![i].center; bandH[i] = hsl![i].h;
+    bandS[i] = hsl![i].s - 1; bandL[i] = hsl![i].l;
+  }
+  const chR = chroma?.color[0] ?? 0, chG = chroma?.color[1] ?? 0, chB = chroma?.color[2] ?? 0;
+  const chDom = !chroma ? 0 : chroma.color[1] >= chroma.color[0] && chroma.color[1] >= chroma.color[2] ? 1 : chroma.color[0] >= chroma.color[2] ? 0 : 2;
+  const chTol = chroma?.tolerance ?? 0, chSoft = Math.max(0.01, chroma?.softness ?? 0.01);
+  const chSpill = chroma?.spill ?? 0;
+
   // Percentile stretch bounds (1%..99% per channel) computed on a sample.
   let normLo: [number, number, number] | null = null;
   let normHi: [number, number, number] | null = null;
@@ -229,6 +261,13 @@ export function applyPixelOps(canvas: HTMLCanvasElement | OffscreenCanvas, r: Re
     normLo = [rl, gl, bl];
     normHi = [rh, gh, bh];
   }
+  const hasNorm = norm > 0.001 && !!normLo && !!normHi;
+  const nl0 = normLo?.[0] ?? 0, nl1 = normLo?.[1] ?? 0, nl2 = normLo?.[2] ?? 0;
+  const nh0 = Math.max((normLo?.[0] ?? 0) + 1, normHi?.[0] ?? 0);
+  const nh1 = Math.max((normLo?.[1] ?? 0) + 1, normHi?.[1] ?? 0);
+  const nh2 = Math.max((normLo?.[2] ?? 0) + 1, normHi?.[2] ?? 0);
+  const invNeg = 1 - neg;
+
   for (let i = 0; i < d.length; i += 4) {
     let R = d[i], G = d[i + 1], B = d[i + 2];
     if (doFallback) {
@@ -250,102 +289,93 @@ export function applyPixelOps(canvas: HTMLCanvasElement | OffscreenCanvas, r: Re
       }
     }
     // Lift/gamma/gain per channel: out = gain * (v/255)^(1/gamma) * 255 + lift * 255
-    if (r.lgg) {
-      const { lift, gamma, gain } = r.lgg;
-      const chans = [R, G, B];
-      for (let c = 0; c < 3; c++) {
-        const g = Math.max(0.05, gamma[c]);
-        const v = gain[c] * Math.pow(chans[c] / 255, 1 / g) * 255 + lift[c] * 255;
-        if (c === 0) R = v; else if (c === 1) G = v; else B = v;
-      }
+    if (lgg) {
+      R = lgG0 * Math.pow(R / 255, lgP0) * 255 + lgL0;
+      G = lgG1 * Math.pow(G / 255, lgP1) * 255 + lgL1;
+      B = lgG2 * Math.pow(B / 255, lgP2) * 255 + lgL2;
     }
     // Negate (Kdenlive `avfilter.negate`): blend toward the inverted channel.
     if (neg > 0) {
-      R = R * (1 - neg) + (255 - R) * neg;
-      G = G * (1 - neg) + (255 - G) * neg;
-      B = B * (1 - neg) + (255 - B) * neg;
+      R = R * invNeg + (255 - R) * neg;
+      G = G * invNeg + (255 - G) * neg;
+      B = B * invNeg + (255 - B) * neg;
     }
     // Normalize (Kdenlive `avfilter.normalize` / auto-levels): percentile stretch.
-    if (norm > 0.001 && normLo && normHi) {
-      for (let c = 0; c < 3; c++) {
-        const v = c === 0 ? R : c === 1 ? G : B;
-        const lo = normLo[c], hi = Math.max(normLo[c] + 1, normHi[c]);
-        const stretched = ((v - lo) / (hi - lo)) * 255;
-        const out = v * (1 - norm) + stretched * norm;
-        if (c === 0) R = out; else if (c === 1) G = out; else B = out;
-      }
+    if (hasNorm) {
+      const k = 1 - norm;
+      R = R * k + ((R - nl0) / (nh0 - nl0)) * 255 * norm;
+      G = G * k + ((G - nl1) / (nh1 - nl1)) * 255 * norm;
+      B = B * k + ((B - nl2) / (nh2 - nl2)) * 255 * norm;
     }
     if (temp !== 0) { R += tr; B += tb; }
     // RGB tonal curves (master composed with per-channel), same LUT path as
     // Resolve-style curves. Preview and export both go through here.
-    if (r.curves) {
-      R = r.curves[0][clamp(R, 0, 255) | 0];
-      G = r.curves[1][clamp(G, 0, 255) | 0];
-      B = r.curves[2][clamp(B, 0, 255) | 0];
+    if (c0) {
+      R = c0[(R < 0 ? 0 : R > 255 ? 255 : R) | 0];
+      G = c1![(G < 0 ? 0 : G > 255 ? 255 : G) | 0];
+      B = c2![(B < 0 ? 0 : B > 255 ? 255 : B) | 0];
     }
     // Per-hue-band HSL adjustments with triangular falloff between neighbours.
-    if (r.hsl && r.hsl.length) {
+    if (hslLen) {
       const mx = Math.max(R, G, B), mn = Math.min(R, G, B), spread = mx - mn;
       if (spread > 0.2) {
         let hue = mx === R ? (G - B) / spread : mx === G ? (B - R) / spread + 2 : (R - G) / spread + 4;
         hue = (hue * 60 + 360) % 360;
         let dh = 0, sm = 1, dl = 0;
-        for (const band of r.hsl) {
-          let dist = Math.abs(hue - band.center);
+        for (let bi = 0; bi < hslLen; bi++) {
+          let dist = Math.abs(hue - bandCenter[bi]);
           if (dist > 180) dist = 360 - dist;
-          const w = Math.max(0, 1 - dist / 60);
-          if (w > 0) { dh += band.h * w; sm += (band.s - 1) * w; dl += band.l * w; }
+          const wgt = Math.max(0, 1 - dist / 60);
+          if (wgt > 0) { dh += bandH[bi] * wgt; sm += bandS[bi] * wgt; dl += bandL[bi] * wgt; }
         }
         if (Math.abs(dh) > 0.001 || Math.abs(sm - 1) > 0.001 || Math.abs(dl) > 0.001) {
           const lum = (mx + mn) / 510;
           const denom = 255 - Math.abs(mx + mn - 255);
           const sat = denom > 0 ? clamp((spread / denom) * sm, 0, 1) : 0;
           const light = clamp(lum + dl, 0, 1);
-          const c2 = (1 - Math.abs(2 * light - 1)) * sat;
+          const c2v = (1 - Math.abs(2 * light - 1)) * sat;
           const hh = (((hue + dh) / 60) % 6 + 6) % 6;
-          const x2 = c2 * (1 - Math.abs((hh / 2) % 2 - 1));
-          const m2 = light - c2 / 2;
+          const x2 = c2v * (1 - Math.abs((hh / 2) % 2 - 1));
+          const m2 = light - c2v / 2;
           let rr = 0, gg = 0, bb = 0;
-          if (hh < 1) { rr = c2; gg = x2; }
-          else if (hh < 2) { rr = x2; gg = c2; }
-          else if (hh < 3) { gg = c2; bb = x2; }
-          else if (hh < 4) { gg = x2; bb = c2; }
-          else if (hh < 5) { rr = x2; bb = c2; }
-          else { rr = c2; bb = x2; }
+          if (hh < 1) { rr = c2v; gg = x2; }
+          else if (hh < 2) { rr = x2; gg = c2v; }
+          else if (hh < 3) { gg = c2v; bb = x2; }
+          else if (hh < 4) { gg = x2; bb = c2v; }
+          else if (hh < 5) { rr = x2; bb = c2v; }
+          else { rr = c2v; bb = x2; }
           R = (rr + m2) * 255; G = (gg + m2) * 255; B = (bb + m2) * 255;
         }
       }
     }
     // .cube LUT grade: single baked-table lookup per pixel, blended by strength.
-    if (r.lut && r.lut.baked) {
-      const packed = r.lut.baked[(clamp(R, 0, 255) >> 2) << 12 | (clamp(G, 0, 255) >> 2) << 6 | (clamp(B, 0, 255) >> 2)];
-      const s = r.lut.strength;
-      R = R * (1 - s) + (packed & 255) * s;
-      G = G * (1 - s) + ((packed >>> 8) & 255) * s;
-      B = B * (1 - s) + ((packed >>> 16) & 255) * s;
+    if (lutTable) {
+      const packed = lutTable[((R < 0 ? 0 : R > 255 ? 255 : R) >> 2) << 12 | ((G < 0 ? 0 : G > 255 ? 255 : G) >> 2) << 6 | ((B < 0 ? 0 : B > 255 ? 255 : B) >> 2)];
+      R = R * (1 - lutStrength) + (packed & 255) * lutStrength;
+      G = G * (1 - lutStrength) + ((packed >>> 8) & 255) * lutStrength;
+      B = B * (1 - lutStrength) + ((packed >>> 16) & 255) * lutStrength;
     }
     if (chroma) {
-      const dr = R - chroma.color[0], dg = G - chroma.color[1], db = B - chroma.color[2];
+      const dr = R - chR, dg = G - chG, db = B - chB;
       const dist = Math.sqrt(dr * dr + dg * dg + db * db) / 441.7;
-      const t0 = chroma.tolerance, soft = Math.max(0.01, chroma.softness);
-      if (dist < t0) d[i + 3] = 0;
-      else if (dist < t0 + soft) d[i + 3] = Math.round(d[i + 3] * ((dist - t0) / soft));
+      if (dist < chTol) d[i + 3] = 0;
+      else if (dist < chTol + chSoft) d[i + 3] = Math.round(d[i + 3] * ((dist - chTol) / chSoft));
       // Spill reduction: pull the keyed hue toward the other channels so
       // green (or blue) bounce light does not fringe the subject edges.
-      if (chroma.spill > 0 && d[i + 3] > 0) {
-        const c = chroma.color;
-        const dominant = c[1] >= c[0] && c[1] >= c[2] ? 1 : c[0] >= c[2] ? 0 : 2;
-        const channels = [R, G, B];
-        const other = Math.max(channels[(dominant + 1) % 3], channels[(dominant + 2) % 3]);
+      if (chSpill > 0 && d[i + 3] > 0) {
+        const other = chDom === 0 ? Math.max(G, B) : chDom === 1 ? Math.max(B, R) : Math.max(R, G);
+        const cur = chDom === 0 ? R : chDom === 1 ? G : B;
         // Only suppress an EXCESS of the keyed channel (green bounce on skin,
         // etc.). The old unconditional lerp pushed green into normal pixels.
-        if (channels[dominant] > other) {
-          channels[dominant] = other + (channels[dominant] - other) * (1 - chroma.spill);
-          R = channels[0]; G = channels[1]; B = channels[2];
+        if (cur > other) {
+          const v = other + (cur - other) * (1 - chSpill);
+          if (chDom === 0) R = v; else if (chDom === 1) G = v; else B = v;
         }
       }
     }
-    d[i] = clamp(R, 0, 255); d[i + 1] = clamp(G, 0, 255); d[i + 2] = clamp(B, 0, 255);
+    d[i] = R < 0 ? 0 : R > 255 ? 255 : R;
+    d[i + 1] = G < 0 ? 0 : G > 255 ? 255 : G;
+    d[i + 2] = B < 0 ? 0 : B > 255 ? 255 : B;
   }
   // Creative effects that need neighbour samples work from a snapshot so they
   // do not compound with the per-pixel color pass above.

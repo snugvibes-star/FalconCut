@@ -6,7 +6,7 @@
  * file; very large sources are skipped with an explicit warning instead of
  * silently producing a bundle that cannot play.
  */
-import type { Project } from '../../engine/types';
+import { uid, type Project } from '../../engine/types';
 
 const BUNDLE_FORMAT = 'falconcut-bundle';
 const BUNDLE_VERSION = 1;
@@ -71,12 +71,25 @@ export async function restoreProjectBundle(
     throw new Error('This is not a FalconCut project bundle.');
   }
   if (parsed.version !== BUNDLE_VERSION) throw new Error(`Unsupported bundle version ${parsed.version}.`);
+  const project = parsed.project as Project;
+  // Import never writes to the bundle's original blob keys: those can belong
+  // to a project already on this device, and `putBlob` overwrites. Mint a fresh
+  // key per embedded source and remap the project's media references to it.
+  const remap = new Map<string, string>();
   let restored = 0;
   for (const item of parsed.media) {
-    try { await putBlob(item.blobKey, fromDataUrl(item.dataUrl)); restored++; }
-    catch { /* an unreadable item must not abort the rest of the project */ }
+    if (!item || typeof item.blobKey !== 'string' || typeof item.dataUrl !== 'string') continue;
+    try {
+      const key = `media_${uid('bundle')}`;
+      await putBlob(key, fromDataUrl(item.dataUrl));
+      remap.set(item.blobKey, key);
+      restored++;
+    } catch { /* an unreadable item must not abort the rest of the project */ }
   }
-  return { project: parsed.project as Project, restored };
+  if (Array.isArray(project.media)) {
+    project.media = project.media.map((m) => (m.blobKey && remap.has(m.blobKey) ? { ...m, blobKey: remap.get(m.blobKey)! } : m));
+  }
+  return { project, restored };
 }
 
 export function isProjectBundle(value: unknown): boolean {
