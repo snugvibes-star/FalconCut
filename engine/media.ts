@@ -59,6 +59,9 @@ export class MediaPool implements MediaResolver {
   private lastFrames = new Map<string, HTMLCanvasElement>();
   private buffers = new Map<string, AudioBuffer>();
   private assets = new Map<string, MediaAsset>();
+  /** Registration time per asset, used to give fresh imports a grace period
+   * before an orphan sweep can unregister them. */
+  private registeredAt = new Map<string, number>();
   /** Source blobs kept so an alternate track can be decoded on first use. */
   private blobs = new Map<string, Blob>();
   private trackPromises = new Map<string, Promise<AudioBuffer | undefined>>();
@@ -97,6 +100,7 @@ export class MediaPool implements MediaResolver {
 
   async register(asset: MediaAsset, blob?: Blob): Promise<void> {
     this.assets.set(asset.id, asset);
+    this.registeredAt.set(asset.id, Date.now());
     if (blob) this.blobs.set(asset.id, blob);
     if (asset.type === 'video' && blob) {
       const url = URL.createObjectURL(blob);
@@ -544,7 +548,24 @@ export class MediaPool implements MediaResolver {
     }
   }
 
+  /** Unregister every asset not in `keep`. Assets registered less than
+   * `minAgeMs` ago are skipped so a caller can build the keep-set before a
+   * just-registered asset's commit lands. Returns the number released. */
+  retain(keep: Iterable<string>, minAgeMs = 0): number {
+    const wanted = keep instanceof Set ? keep : new Set(keep);
+    const now = Date.now();
+    let released = 0;
+    for (const id of [...this.assets.keys()]) {
+      if (wanted.has(id)) continue;
+      if (now - (this.registeredAt.get(id) ?? 0) < minAgeMs) continue;
+      this.unregister(id);
+      released++;
+    }
+    return released;
+  }
+
   unregister(mediaId: string) {
+    this.registeredAt.delete(mediaId);
     const sampler = this.samplers.get(mediaId);
     if (sampler) { sampler.pause(); sampler.removeAttribute('src'); sampler.load(); this.samplers.delete(mediaId); }
     const v = this.videos.get(mediaId);

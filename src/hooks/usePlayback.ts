@@ -189,7 +189,7 @@ export function usePlayback() {
         // Every field the audio graph reads must be here: fades, keyframes,
         // speed ramps, DSP effects and pitch settings all change live sound.
         parts.push(JSON.stringify([
-          c.id, c.start, c.duration, c.volume, c.speed, c.mediaId, c.inPoint, c.audioTrackId,
+          c.id, c.start, c.duration, c.volume, c.muted, c.speed, c.mediaId, c.inPoint, c.audioTrackId,
           c.fades, c.speedPoints, c.preservePitch, c.reversed,
           c.keyframes.map((k) => [k.path, k.time, k.value]),
           c.effects.map((e) => [e.id, e.type, e.enabled, e.params]),

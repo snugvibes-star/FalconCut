@@ -354,6 +354,9 @@ export interface Clip {
   transform: Transform;
   fit: 'cover' | 'contain' | 'fill';
   volume: number; // linear gain 0..4
+  /** Hard audio mute. Unlike `volume: 0`, a mute stays silent even when volume
+   * keyframes would otherwise raise the gain. Video still renders. */
+  muted?: boolean;
   fades: Fades;
   effects: Effect[];
   keyframes: Keyframe[];

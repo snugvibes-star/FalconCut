@@ -32,11 +32,11 @@ export function editTimeline(
       return { actions, summary: `Deleted “${label}”.` };
 
     case 'mute':
-      actions.push({ type: 'set_clip_props', clipId: clip.id, patch: { volume: 0 } });
+      actions.push({ type: 'set_clip_props', clipId: clip.id, patch: { muted: true } });
       return { actions, summary: `Muted “${label}”.` };
 
     case 'unmute':
-      actions.push({ type: 'set_clip_props', clipId: clip.id, patch: { volume: 1 } });
+      actions.push({ type: 'set_clip_props', clipId: clip.id, patch: { muted: false, ...(clip.volume <= 0 ? { volume: 1 } : {}) } });
       return { actions, summary: `Unmuted “${label}”.` };
 
     case 'move':

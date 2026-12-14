@@ -4,11 +4,14 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import './index.css';
 import { installFalconCutAPI } from './api/falconcut';
 import { useStore } from './state/store';
+import { installSaveLifecycle } from './state/saveLifecycle';
 
 // Same-page agent access (Phase 9), scoped to the open project.
 installFalconCutAPI();
 // Recover the most recent project from IndexedDB, if any.
 void useStore.getState().init();
+// Flush autosave when the tab is hidden/closed and surface background errors.
+installSaveLifecycle();
 
 createRoot(document.getElementById('root')!).render(
   <ErrorBoundary>

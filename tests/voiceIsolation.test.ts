@@ -17,7 +17,13 @@ class FakeOfflineCtx {
 }
 beforeAll(() => { (globalThis as any).OfflineAudioContext = FakeOfflineCtx; });
 
-const rms = (d: Float32Array) => Math.sqrt(d.reduce((s, v) => s + v * v, 0) / d.length);
+const rms = (d: Float32Array) => Math.sqrt(d.reduce((s, v) => s + v * v, 0) / Math.max(1, d.length));
+
+function sineInput(sr: number, len: number, sineAt: (i: number) => number, quietUntil = 0): AudioBuffer {
+  const data = new Float32Array(len);
+  for (let i = 0; i < len; i++) if (i >= quietUntil) data[i] = sineAt(i);
+  return { numberOfChannels: 1, length: len, sampleRate: sr, getChannelData: () => data } as unknown as AudioBuffer;
+}
 
 describe('DSP voice isolation', () => {
   it('suppresses a stationary noise floor and keeps a louder tone', () => {
@@ -47,5 +53,43 @@ describe('DSP voice isolation', () => {
     const a = isolateVoice(input).getChannelData(0);
     const b = isolateVoice(input).getChannelData(0);
     expect(Array.from(a.slice(0, 200))).toEqual(Array.from(b.slice(0, 200)));
+  });
+
+  it('reconstructs a clean tone at unity gain, including the last partial frame', () => {
+    const sr = 48000;
+    const len = sr * 2 + 137; // deliberately not a multiple of the hop
+    const input = sineInput(sr, len, (i) => Math.sin((2 * Math.PI * 440 * i) / sr) * 0.3, sr * 0.4);
+    const out = isolateVoice(input, { reduction: 0.85, noiseWindow: 0.3 });
+    expect(out.length).toBe(len);
+    const middle = rms(out.getChannelData(0).subarray(sr, 2 * sr));
+    expect(middle).toBeGreaterThan(0.2);
+    expect(middle).toBeLessThan(0.23);
+    // The old fixed WOLA normalization faded the tail to silence.
+    const tail = rms(out.getChannelData(0).subarray(len - 2000, len));
+    expect(tail).toBeGreaterThan(0.15);
+  });
+
+  it('preserves stereo and isolates each channel with its own floor', () => {
+    const sr = 48000, len = sr * 2;
+    const left = new Float32Array(len);
+    const right = new Float32Array(len);
+    for (let i = 0; i < len; i++) {
+      if (i < sr * 0.4) continue;
+      left[i] = Math.sin((2 * Math.PI * 440 * i) / sr) * 0.3;
+      right[i] = Math.sin((2 * Math.PI * 880 * i) / sr) * 0.15;
+    }
+    const input = {
+      numberOfChannels: 2, length: len, sampleRate: sr,
+      getChannelData: (ch: number) => (ch === 0 ? left : right),
+    } as unknown as AudioBuffer;
+    const out = isolateVoice(input, { reduction: 0.85, noiseWindow: 0.3 });
+    expect(out.numberOfChannels).toBe(2);
+    const l = rms(out.getChannelData(0).subarray(sr, 2 * sr));
+    const r = rms(out.getChannelData(1).subarray(sr, 2 * sr));
+    expect(l).toBeGreaterThan(0.2);
+    expect(r).toBeGreaterThan(0.1);
+    expect(r).toBeLessThan(0.12);
+    // A mono downmix would make both channels identical; they must not be.
+    expect(Math.abs(l - r)).toBeGreaterThan(0.05);
   });
 });

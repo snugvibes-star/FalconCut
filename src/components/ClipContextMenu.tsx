@@ -175,13 +175,14 @@ export function ClipContextMenu({ menu, onClose }: { menu: CtxMenuState; onClose
               <div className="h-px bg-line my-1" />
             </>
           )}
-          {clip.volume > 0 ? (
-            <Item icon={VolumeX} label="Mute clip"
-              title="Set clip volume to 0"
-              onClick={run(() => commit([{ type: 'set_clip_props', clipId: clip.id, patch: { volume: 0 } }], 'Mute clip'))} />
+          {clip.muted || clip.volume <= 0 ? (
+            <Item icon={Volume2} label="Unmute clip"
+              title="Restore the clip's audio"
+              onClick={run(() => commit([{ type: 'set_clip_props', clipId: clip.id, patch: { muted: false, ...(clip.volume <= 0 ? { volume: 1 } : {}) } }], 'Unmute clip'))} />
           ) : (
-            <Item icon={Volume2} label="Unmute clip (100%)"
-              onClick={run(() => commit([{ type: 'set_clip_props', clipId: clip.id, patch: { volume: 1 } }], 'Unmute clip'))} />
+            <Item icon={VolumeX} label="Mute clip"
+              title="Hard-mute this clip — volume keyframes cannot bring it back until you unmute"
+              onClick={run(() => commit([{ type: 'set_clip_props', clipId: clip.id, patch: { muted: true } }], 'Mute clip'))} />
           )}
           <Item icon={ArrowLeftToLine} label="Fade in 0.3s"
             title="Add a 0.3s audio fade-in"

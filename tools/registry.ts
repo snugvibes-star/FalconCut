@@ -8,7 +8,7 @@ import type { Action } from '../engine/actions';
 import type { Project } from '../engine/types';
 import type { ToolContext, ToolResult } from './cutTools';
 export type { ToolContext, ToolResult } from './cutTools';
-import { makeContext } from './helpers';
+import { makeContext, normalizeToolParams } from './helpers';
 import { listDisabledTools } from '../ai/client';
 import { DEFAULT_SHORTCUTS } from '../src/features/shortcuts';
 import { removeDeadAir, removeFillers, cutRetakes } from './cutTools';
@@ -869,7 +869,7 @@ export async function runTool(project: Project, name: string, params: Record<str
   const def = TOOL_MAP.get(name);
   if (!def) throw new Error(`Unknown tool "${name}". Available: ${TOOLS.map((t) => t.name).join(', ')}`);
   const ctx = makeContext(project, opts.locked, opts.ai, opts.selection);
-  const result = await def.run(ctx, params ?? {});
+  const result = await def.run(ctx, normalizeToolParams(params ?? {}));
   const { actions, skipped } = filterLocked(result.actions, opts.locked);
   if (skipped) {
     result.warnings = [...(result.warnings ?? []), `${skipped} change${skipped === 1 ? '' : 's'} skipped: clip${skipped === 1 ? ' is' : 's are'} locked by the human editor.`];

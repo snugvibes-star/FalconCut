@@ -47,7 +47,7 @@ export type Action =
   | { type: 'set_speed'; clipId: string; speed: number }
   | { type: 'set_speed_ramp'; clipId: string; points: SpeedPoint[] }
   | { type: 'set_transform'; clipId: string; patch: Partial<Transform> }
-  | { type: 'set_clip_props'; clipId: string; patch: Partial<Pick<Clip, 'volume' | 'fit' | 'label' | 'name' | 'locked' | 'groupId' | 'blendMode' | 'reversed' | 'preservePitch' | 'mask' | 'audioTrackId'>> }
+  | { type: 'set_clip_props'; clipId: string; patch: Partial<Pick<Clip, 'volume' | 'muted' | 'fit' | 'label' | 'name' | 'locked' | 'groupId' | 'blendMode' | 'reversed' | 'preservePitch' | 'mask' | 'audioTrackId'>> }
   | { type: 'set_fades'; clipId: string; fadeIn?: number; fadeOut?: number }
   | { type: 'add_effect'; clipId: string; effect: Partial<Effect> & { type: Effect['type'] } }
   | { type: 'remove_effect'; clipId: string; effectId: string }
@@ -343,6 +343,7 @@ function normalizeClip(p: Project, partial: Partial<Clip> & { trackId: string; s
     transform: sanitizeTransform(partial.transform),
     fit: partial.fit ?? 'cover',
     volume: Math.max(0, finiteOr(partial.volume, 1)),
+    muted: partial.muted === true,
     fades: {
       in: clamp(finiteOr(partial.fades?.in, 0), 0, dur / 2),
       out: clamp(finiteOr(partial.fades?.out, 0), 0, dur / 2),
@@ -995,6 +996,7 @@ export function applyAction(project: Project, action: Action): Project {
           if (!asset?.audioTracks?.some((t) => t.id === patch.audioTrackId)) delete patch.audioTrackId;
         }
         if (patch.volume != null) patch.volume = Math.max(0, finiteOr(patch.volume, 1));
+        if ('muted' in patch) patch.muted = patch.muted === true;
         if (patch.mask) {
           const m = { ...patch.mask };
           for (const k of ['x', 'y', 'w', 'h', 'feather'] as const) {

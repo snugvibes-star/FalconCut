@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { Plus, Trash2, Diamond, Lock, Unlock, Sparkles, RotateCcw, X, Palette, Pin } from 'lucide-react';
+import { Plus, Trash2, Diamond, Lock, Unlock, Sparkles, RotateCcw, X, Palette, Pin, Volume2, VolumeX } from 'lucide-react';
 import { useStore } from '../state/store';
 import { useUI } from '../state/ui';
 import { MaskPolygonEditor, type MaskPoint } from './MaskPolygonEditor';
@@ -552,6 +552,19 @@ export function Inspector() {
         <>
           <Section title="Audio">
             <Slider label="Volume" value={clip.volume} min={0} max={2} step={0.01} fmt={(v) => `${Math.round(v * 100)}%`} onChange={(v) => set([{ type: 'set_clip_props', clipId: id, patch: { volume: v } }], 'Volume', `${id}:vol`)} />
+            <div className="-mt-1 flex items-center gap-1.5 pb-1">
+              <button
+                className={`icon-btn ${clip.muted ? 'text-heat' : ''}`}
+                title={clip.muted ? 'Unmute this clip' : 'Hard-mute this clip (volume keyframes cannot override it)'}
+                onClick={() => set([{
+                  type: 'set_clip_props', clipId: id,
+                  patch: clip.muted ? { muted: false, ...(clip.volume <= 0 ? { volume: 1 } : {}) } : { muted: true },
+                }], clip.muted ? 'Unmute clip' : 'Mute clip')}
+              >
+                {clip.muted ? <VolumeX size={13} aria-hidden /> : <Volume2 size={13} aria-hidden />}
+              </button>
+              <span className="text-[10px] text-paper-faint">{clip.muted ? 'Muted — automation is ignored until you unmute' : 'Mute clip'}</span>
+            </div>
             <Slider label="Fade in" value={clip.fades.in} min={0} max={3} step={0.05} fmt={(v) => `${v.toFixed(2)}s`} onChange={(v) => set([{ type: 'set_fades', clipId: id, fadeIn: v }], 'Fade in', `${id}:fi`)} />
             <Slider label="Fade out" value={clip.fades.out} min={0} max={3} step={0.05} fmt={(v) => `${v.toFixed(2)}s`} onChange={(v) => set([{ type: 'set_fades', clipId: id, fadeOut: v }], 'Fade out', `${id}:fo`)} />
             {asset && asset.type === 'video' && (asset.audioTracks?.length ?? 0) > 1 && (

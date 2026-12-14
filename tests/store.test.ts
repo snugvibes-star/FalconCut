@@ -26,6 +26,7 @@ vi.stubGlobal('localStorage', {
 });
 
 import { useStore } from '../src/state/store';
+import { saveProject } from '../src/state/persistence';
 import { createProject, applyActions, projectDuration } from '../engine';
 import { filterLocked } from '../tools/registry';
 import { setToolEnabled } from '../ai/client';
@@ -133,6 +134,36 @@ describe('store: versions (git for video)', () => {
     const b = useStore.getState().snapshot('b');
     useStore.getState().deleteVersion(a.id);
     expect(useStore.getState().versions.map((v) => v.id)).toEqual([b.id]);
+  });
+});
+
+describe('store: autosave', () => {
+  it('flushes immediately and serializes overlapping writes', async () => {
+    const save = vi.mocked(saveProject);
+    save.mockReset();
+    const written: Project[] = [];
+    let releaseFirst: (() => void) | null = null;
+    save.mockImplementationOnce((p) => new Promise<void>((resolve) => {
+      written.push(p as Project);
+      releaseFirst = resolve;
+    }));
+    save.mockImplementation(async (p) => { written.push(p as Project); });
+
+    useStore.getState().replaceProject(fixture(), 'fixture');
+    useStore.getState().commit([{ type: 'set_clip_props', clipId: 'c1', patch: { volume: 0.4 } }], 'A');
+    const firstFlush = useStore.getState().flushSave();
+    // Let the first write start, then edit and flush while it is in flight.
+    await Promise.resolve();
+    expect(written).toHaveLength(1);
+    useStore.getState().commit([{ type: 'set_clip_props', clipId: 'c1', patch: { volume: 0.6 } }], 'B');
+    const secondFlush = useStore.getState().flushSave();
+    await Promise.resolve();
+    expect(written).toHaveLength(1); // no overlapping IndexedDB write
+    releaseFirst!();
+    await Promise.all([firstFlush, secondFlush]);
+    expect(written.length).toBe(2);
+    expect(written[1].clips.find((c) => c.id === 'c1')?.volume).toBe(0.6);
+    expect(useStore.getState().saveStatus).toBe('saved');
   });
 });
 

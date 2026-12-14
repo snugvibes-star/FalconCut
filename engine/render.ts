@@ -87,6 +87,9 @@ export function resolvedTransform(clip: Clip, localT: number): Transform {
 }
 
 export function clipVolumeAt(clip: Clip, localT: number): number {
+  // Mute is independent of automation: a hard-muted clip stays silent even when
+  // a volume keyframe would otherwise bring it back up.
+  if (clip.muted) return 0;
   return Math.max(0, evalKeyframes(clip.keyframes.filter((k) => k.path === 'volume'), localT, clip.volume));
 }
 
@@ -579,6 +582,19 @@ export function renderFrame(p: Project, t: number, ctx: Ctx2D, resolver: MediaRe
           ctx.save();
           ctx.globalAlpha *= alpha * alpha * (3 - 2 * alpha);
           if (clip.blendMode && clip.blendMode !== 'normal') ctx.globalCompositeOperation = clip.blendMode;
+          // Text honours the same transform as media/drawings: x/y offset,
+          // scale, rotation and skew around the text anchor. Without this the
+          // Inspector's transform controls (and animated transform keyframes)
+          // were silently ignored for every title and caption.
+          const ax = clip.text.style.x * p.settings.width;
+          const ay = clip.text.style.y * p.settings.height;
+          ctx.translate(ax + tr.x, ay + tr.y);
+          ctx.rotate((tr.rotation * Math.PI) / 180);
+          if (Math.abs(tr.skewX) > 0.01 || Math.abs(tr.skewY) > 0.01) {
+            ctx.transform(1, Math.tan((tr.skewY * Math.PI) / 180), Math.tan((tr.skewX * Math.PI) / 180), 1, 0, 0);
+          }
+          ctx.scale(tr.scale, tr.scale);
+          ctx.translate(-ax, -ay);
           const layout = layoutCaption(ctx, clip.text.text, clip.text.style, p.settings.width, p.settings.height, local, clip.text.words);
           drawCaption(ctx, layout, clip.text.style, p.settings.width, p.settings.height, local, clip.duration);
           ctx.restore();

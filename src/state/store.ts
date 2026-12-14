@@ -111,6 +111,9 @@ interface State {
   init: () => Promise<void>;
   newProject: (name?: string, aspect?: Aspect) => Promise<void>;
   openProject: (id: string) => Promise<void>;
+  /** Write the latest project to disk now (hidden tab / page close). Resolves
+   * after any in-flight save and the flush itself finish. */
+  flushSave: () => Promise<void>;
 
   /* editing — the ONE path for human + AI */
   commit: (actions: Action[], label: string, source?: 'human' | 'ai', coalesceKey?: string) => boolean;
@@ -199,6 +202,13 @@ interface State {
 
 const LOCK_MS = 10_000;
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
+/** Set while an edit is waiting to be written. Cleared when the queued write
+ * starts, so edits made during a write queue exactly one follow-up. */
+let saveDirty = false;
+/** True while `saveProject` is in flight, so a pagehide flush can wait for it
+ * instead of racing a second write against the first. */
+let saveWriting = false;
+let saveWaiters: (() => void)[] = [];
 
 function packOf(p: Project) {
   return effectivePack(getPack(p), p.rules);
@@ -215,23 +225,73 @@ export const useStore = create<State>()((set, get) => {
 
   const scheduleSave = () => {
     if (saveTimer) clearTimeout(saveTimer);
+    saveDirty = true;
     set({ saveStatus: 'saving' });
-    saveTimer = setTimeout(async () => {
-      try {
-        await saveProject(get().project);
-        set({ saveStatus: 'saved', lastSaved: Date.now() });
-        // Reclaim storage from blobs no project references (failed imports,
-        // removed media, deleted projects) so quota deaths stay rare.
-        // Keep blobs referenced by undo/redo history and saved versions too —
-        // deleting media must remain undoable and versions restorable.
-        void garbageCollectBlobs([
-          ...history.snapshots(),
-          ...get().versions.map((v) => v.project),
-        ]).catch(() => {});
-      } catch {
-        set({ saveStatus: 'error' });
-      }
+    saveTimer = setTimeout(() => {
+      saveTimer = null;
+      void drainSave();
     }, 800);
+  };
+
+  /** One serialized writer loop: never let two IndexedDB writes overlap, and
+   * if an edit lands while a write is in flight, write the newer project once
+   * afterwards. A failed write stops the loop instead of spinning on a full
+   * quota; the next edit (or flush) tries again. */
+  const drainSave = async (): Promise<void> => {
+    if (saveWriting) return;
+    saveWriting = true;
+    try {
+      while (saveDirty) {
+        saveDirty = false;
+        const p = get().project;
+        set({ saveStatus: 'saving' });
+        try {
+          await saveProject(p);
+          set({ saveStatus: 'saved', lastSaved: Date.now() });
+          // Reclaim storage from blobs no project references (failed imports,
+          // removed media, deleted projects) so quota deaths stay rare.
+          // Keep blobs referenced by undo/redo history and saved versions too —
+          // deleting media must remain undoable and versions restorable.
+          const referenced = new Set<string>();
+          for (const snap of [...history.snapshots(), ...get().versions.map((v) => v.project)]) {
+            for (const m of snap.media) referenced.add(m.id);
+          }
+          for (const m of get().project.media) referenced.add(m.id);
+          void garbageCollectBlobs([
+            ...history.snapshots(),
+            ...get().versions.map((v) => v.project),
+          ]).catch(() => {});
+          // Decoded buffers are the dominant memory cost. Drop assets that no
+          // current/history/version project references, with a grace period so
+          // a just-registered derived asset (before its commit) is never lost.
+          get().pool.retain(referenced, 30_000);
+        } catch {
+          set({ saveStatus: 'error' });
+        }
+      }
+    } finally {
+      saveWriting = false;
+      const waiters = saveWaiters;
+      saveWaiters = [];
+      for (const resolve of waiters) resolve();
+    }
+  };
+
+  /** Wait for an in-flight save without queueing another write. */
+  const waitForWrite = async (): Promise<void> => {
+    if (!saveWriting) return;
+    await new Promise<void>((resolve) => saveWaiters.push(resolve));
+  };
+
+  /** Save the exact project supplied, for project switches where a failure
+   * must abort the switch rather than be swallowed by autosave. */
+  const saveNow = async (p: Project): Promise<void> => {
+    if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
+    saveDirty = false;
+    await waitForWrite();
+    set({ saveStatus: 'saving' });
+    await saveProject(p);
+    set({ saveStatus: 'saved', lastSaved: Date.now() });
   };
 
   const afterChange = (p: Project, label: string) => {
@@ -337,7 +397,7 @@ export const useStore = create<State>()((set, get) => {
       // Switching projects is destructive to the current session state — the
       // outgoing document must be on disk before we reset anything.
       if (get().ready) {
-        try { await saveProject(get().project); }
+        try { await saveNow(get().project); }
         catch { set({ saveStatus: 'error' }); throw new Error('Could not save the current project. Export a project JSON backup before starting a new one.'); }
       }
       taskQueue.cancelAll();
@@ -360,27 +420,44 @@ export const useStore = create<State>()((set, get) => {
       get().revokeSession();
       taskQueue.cancelAll();
       if (saveTimer) clearTimeout(saveTimer);
-      await saveProject(get().project);
+      await saveNow(get().project);
       const p = await loadProject(id);
       if (!p) throw new Error('Project not found on this device.');
       const fresh = new MediaPool();
-      fresh.onFrameReady = () => set((s) => ({ frameTick: s.frameTick + 1 }));
-      for (const asset of p.media) {
-        if (asset.blobKey) {
-          const blob = await getBlob(asset.blobKey);
-          if (blob) await fresh.register(asset, blob);
-        } else if (asset.type === 'generator') await fresh.register(asset);
-      }
-      if (epoch !== projectEpoch) { fresh.dispose(); return; }
-      let savedVersions: Version[] = [];
+      let installed = false;
       try {
-        savedVersions = (await loadVersions(p.id)).map(({ projectId: _projectId, ...v }) => v);
-      } catch { /* version store unavailable — keep working without it */ }
-      get().pool.dispose();
-      history.reset(p);
-      set({ project: p, pool: fresh, selection: [], playhead: 0, playing: false, clockSource: 'paused',
-        versions: savedVersions, chat: [], locks: {}, session: null, plan: null, aiBusy: false, planRunning: false,
-        lint: relint(p), canUndo: false, canRedo: false, undoLabel: '', redoLabel: '', saveStatus: 'saved' });
+        fresh.onFrameReady = () => set((s) => ({ frameTick: s.frameTick + 1 }));
+        for (const asset of p.media) {
+          if (asset.blobKey) {
+            const blob = await getBlob(asset.blobKey);
+            if (blob) await fresh.register(asset, blob);
+          } else if (asset.type === 'generator') await fresh.register(asset);
+        }
+        if (epoch !== projectEpoch) return;
+        let savedVersions: Version[] = [];
+        try {
+          savedVersions = (await loadVersions(p.id)).map(({ projectId: _projectId, ...v }) => v);
+        } catch { /* version store unavailable — keep working without it */ }
+        get().pool.dispose();
+        history.reset(p);
+        installed = true;
+        set({ project: p, pool: fresh, selection: [], playhead: 0, playing: false, clockSource: 'paused',
+          versions: savedVersions, chat: [], locks: {}, session: null, plan: null, aiBusy: false, planRunning: false,
+          lint: relint(p), canUndo: false, canRedo: false, undoLabel: '', redoLabel: '', saveStatus: 'saved' });
+      } finally {
+        // A decode/register failure or a project switch mid-load must not leak
+        // the newly created pool (video elements, object URLs, AudioContext).
+        if (!installed) fresh.dispose();
+      }
+    },
+
+    async flushSave() {
+      if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
+      saveDirty = true;
+      // An in-flight write may already be past its dirty check; wait for it to
+      // finish, then write once more if this flush queued anything.
+      await waitForWrite();
+      await drainSave();
     },
 
     commit(actions, label, source = 'human', coalesceKey) {
@@ -709,7 +786,7 @@ export const useStore = create<State>()((set, get) => {
               inPoint: Math.max(0, Math.min(clip.inPoint, existing.duration - 0.05)), volume: 1,
             },
           });
-          actions.push({ type: 'set_clip_props', clipId: clip.id, patch: { volume: 0 } });
+          actions.push({ type: 'set_clip_props', clipId: clip.id, patch: { volume: 0, muted: true } });
         }
         get().commit(actions, `Extract audio from ${asset.name}`);
         return 'ok';
@@ -762,7 +839,7 @@ export const useStore = create<State>()((set, get) => {
         });
         // Mute the original clip's audio so the sound is not doubled — the
         // extracted audio clip now carries it (same position, same inPoint).
-        actions.push({ type: 'set_clip_props', clipId: clip.id, patch: { volume: 0 } });
+        actions.push({ type: 'set_clip_props', clipId: clip.id, patch: { volume: 0, muted: true } });
       }
       get().commit(actions, `Extract audio from ${asset.name}`);
       get().analyze(id);
@@ -809,7 +886,7 @@ export const useStore = create<State>()((set, get) => {
         });
       }
       if (!actions.length) return 0;
-      actions.push({ type: 'set_clip_props', clipId: clip.id, patch: { volume: 0 } });
+      actions.push({ type: 'set_clip_props', clipId: clip.id, patch: { volume: 0, muted: true } });
       get().commit(actions, `Extract ${used.size} audio streams from ${asset.name}`);
       for (const a of actions) if (a.type === 'add_media') get().analyze(a.asset.id);
       return used.size;
@@ -898,7 +975,7 @@ export const useStore = create<State>()((set, get) => {
       actions.push({ type: 'add_clip', clip: { trackId: trackIds[0], mediaId: vocalId, start: clip.start, duration: clip.duration, inPoint, volume: 1 } });
       actions.push({ type: 'add_clip', clip: { trackId: trackIds[1], mediaId: instId, start: clip.start, duration: clip.duration, inPoint, volume: 1 } });
       // The original stays on the timeline; muting it prevents doubled sound.
-      actions.push({ type: 'set_clip_props', clipId: clip.id, patch: { volume: 0 } });
+      actions.push({ type: 'set_clip_props', clipId: clip.id, patch: { volume: 0, muted: true } });
       get().commit(actions, `Split stems — ${asset.name}`, 'human');
       return 'ok';
     },

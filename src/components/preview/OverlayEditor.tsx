@@ -47,7 +47,15 @@ function rectFor(project: Project, clip: Clip, t: number, pool: MediaPool, measu
   if (clip.kind === 'text' && clip.text) {
     const layout = layoutCaption(measure, clip.text.text, clip.text.style, W, H, localT, clip.text.words);
     if (!layout.lines.length) return null;
-    return { clip, kind: 'text', cx: clip.text.style.x * W, cy: clip.text.style.y * H, hw: layout.blockW / 2, hh: layout.blockH / 2, rot: 0 };
+    // Match the renderer's text transform exactly: the anchor moves by the
+    // clip transform, and the box scales/rotates with it. Otherwise the handle
+    // box drifts away from rotated or scaled titles.
+    return {
+      clip, kind: 'text',
+      cx: clip.text.style.x * W + tr.x, cy: clip.text.style.y * H + tr.y,
+      hw: (layout.blockW / 2) * Math.abs(tr.scale), hh: (layout.blockH / 2) * Math.abs(tr.scale),
+      rot: (tr.rotation * Math.PI) / 180,
+    };
   }
   if (clip.kind === 'drawing' && clip.drawing?.strokes.length) {
     const b = strokeBounds(clip.drawing.strokes);
@@ -205,7 +213,7 @@ export function OverlayEditor({ scale }: { scale: number }) {
         ctx.fill();
         ctx.stroke();
       }
-      if (sel.kind !== 'text') {
+      {
         // rotate handle above the top edge + stem
         const rp = { x: topMid.x + s2 * 22, y: topMid.y - Math.cos(sel.rot) * 22 };
         ctx.strokeStyle = 'rgba(76,154,255,0.8)';
@@ -314,7 +322,7 @@ export function OverlayEditor({ scale }: { scale: number }) {
           return;
         }
       }
-      if (sel.kind !== 'text') {
+      {
         const c = Math.cos(sel.rot), s2 = Math.sin(sel.rot);
         const topMid = { x: (cs[0].x + cs[1].x) / 2, y: (cs[0].y + cs[1].y) / 2 };
         const rp = { x: topMid.x + s2 * 22, y: topMid.y - c * 22 };
@@ -360,7 +368,7 @@ export function OverlayEditor({ scale }: { scale: number }) {
         for (let i = 0; i < cs.length; i++) {
           if (Math.hypot(cs[i].x - mx, cs[i].y - my) <= HANDLE_R) { cur = i === 0 || i === 2 ? 'nwse-resize' : 'nesw-resize'; break; }
         }
-        if (cur === 'default' && sel.kind !== 'text') {
+        if (cur === 'default') {
           const c = Math.cos(sel.rot), s2 = Math.sin(sel.rot);
           const topMid = { x: (cs[0].x + cs[1].x) / 2, y: (cs[0].y + cs[1].y) / 2 };
           const rp = { x: topMid.x + s2 * 22, y: topMid.y - c * 22 };

@@ -6,7 +6,7 @@ import type { Action } from '../engine/actions';
 import type { Clip } from '../engine/types';
 import { getMedia, projectDuration, uid } from '../engine/types';
 import type { ToolContext, ToolResult } from './cutTools';
-import { firstAudioTrack, speechClips, sourceToTimeline } from './helpers';
+import { speechClips, sourceToTimeline } from './helpers';
 
 export function addMusic(ctx: ToolContext, params: { mediaId?: string; mood?: 'chill' | 'balanced' | 'energetic' } = {}): ToolResult {
   const p = ctx.project;
@@ -15,18 +15,35 @@ export function addMusic(ctx: ToolContext, params: { mediaId?: string; mood?: 'c
   if (!asset) {
     return { actions: [], summary: 'No music imported yet. Import an audio file into the media library first, then run add_music.', warnings: ['The editor cannot fetch files by itself — import music via the Media panel (or connect a stock API key).'] };
   }
-  const trackId = firstAudioTrack(p);
-  if (!trackId) return { actions: [], summary: 'No audio track available.' };
+  if (!(asset.duration >= 0.05)) {
+    return {
+      actions: [],
+      summary: `"${asset.name}" has no readable duration, so it cannot be laid on the timeline.`,
+      warnings: [`Convert "${asset.name}" to WAV or AAC first, then import it again.`],
+    };
+  }
   const warnings: string[] = [];
   const moodMul = params.mood === 'chill' ? 0.75 : params.mood === 'energetic' ? 1.25 : 1;
   const level = Math.min(0.6, ctx.pack.music.level * moodMul);
   const duck = Math.min(level * 0.6, ctx.pack.music.duckLevel * moodMul);
   const total = projectDuration(p);
-  const actions: Action[] = [];
-  // remove previous music clips on audio tracks (idempotent)
-  for (const c of p.clips) {
-    if (c.trackId === trackId && getMedia(p, c.mediaId)?.type === 'audio') actions.push({ type: 'remove_clip', clipId: c.id });
+  if (!(total >= 0.1)) {
+    return { actions: [], summary: 'The timeline is empty, so there is nothing for a music bed to score. Add picture first.' };
   }
+  const actions: Action[] = [];
+  // A music bed belongs on its own track. The old version reused the first
+  // audio track and removed every audio clip on it, silently deleting dialogue
+  // and narration. Reuse a track named "Music" when one exists; otherwise create
+  // one. Only clips this tool created (name "Music bed") are replaced, so
+  // hand-placed music and speech are never touched.
+  const musicTrack = p.tracks.find((t) => t.kind === 'audio' && /^music(?:\s|$)/i.test(t.name));
+  const trackId = musicTrack?.id ?? uid('trk');
+  for (const c of p.clips) {
+    if (c.name === 'Music bed' && getMedia(p, c.mediaId)?.type === 'audio') {
+      actions.push({ type: 'remove_clip', clipId: c.id });
+    }
+  }
+  if (!musicTrack) actions.push({ type: 'add_track', track: { id: trackId, kind: 'audio', name: 'Music' } });
   // lay music across the timeline, looping if shorter
   const musicClips: { id: string; start: number; duration: number }[] = [];
   let t = 0;
@@ -37,7 +54,7 @@ export function addMusic(ctx: ToolContext, params: { mediaId?: string; mood?: 'c
     if (dur < 0.05) { warnings.push(`"${asset.name}" has no readable duration — skipped (convert to WAV or AAC first).`); break; }
     if (musicClips.length >= 64) { warnings.push('Music loop capped at 64 repeats.'); break; }
     const id = uid('clip');
-    actions.push({ type: 'add_clip', clip: { id, trackId, mediaId: asset.id, start: t, duration: dur, inPoint: 0, volume: level, fades: { in: 0.4, out: 0 } } });
+    actions.push({ type: 'add_clip', clip: { id, trackId, mediaId: asset.id, start: t, duration: dur, inPoint: 0, volume: level, fades: { in: 0.4, out: 0 }, name: 'Music bed' } });
     musicClips.push({ id, start: t, duration: dur });
     t += dur;
   }
@@ -103,7 +120,7 @@ export function addMusic(ctx: ToolContext, params: { mediaId?: string; mood?: 'c
   }
   return {
     actions,
-    summary: `Added "${asset.name}" as a music bed at ${Math.round(level * 100)}% (${params.mood ?? 'balanced'} mood), auto-ducked to ${Math.round(duck * 100)}% under speech with ${Math.round(attack * 1000)}ms attack / ${Math.round(release * 1000)}ms release.${musicClips.length > 1 ? ` Looped ${musicClips.length}x to cover the timeline.` : ''}`,
+    summary: `Added "${asset.name}" as a music bed on its own Music track at ${Math.round(level * 100)}% (${params.mood ?? 'balanced'} mood), auto-ducked to ${Math.round(duck * 100)}% under speech with ${Math.round(attack * 1000)}ms attack / ${Math.round(release * 1000)}ms release.${musicClips.length > 1 ? ` Looped ${musicClips.length}x to cover the timeline.` : ''}`,
     stats: { level, duckLevel: duck, duckPoints, loops: musicClips.length },
     warnings: warnings.length ? warnings : undefined,
   };

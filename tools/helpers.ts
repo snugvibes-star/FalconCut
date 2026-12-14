@@ -20,6 +20,22 @@ export function makeContext(project: Project, locked?: Set<string>, ai?: ToolCon
   return { project, pack: effectivePack(getPack(project), project.rules), lockedClipIds: locked, ai, selection };
 }
 
+/** Models and external agents commonly emit snake_case parameter names even
+ * when a tool's implementation reads camelCase (and vice versa). Add the
+ * camelCase alias centrally, without replacing an explicitly supplied key, so
+ * tools that intentionally read snake_case keep working unchanged. Only
+ * top-level parameter names are aliased — nested objects are payload data
+ * (effect params, mask points, speed points) and must stay verbatim. */
+export function normalizeToolParams(params: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...params };
+  for (const [key, value] of Object.entries(params)) {
+    if (!key.includes('_')) continue;
+    const camel = key.replace(/_([a-z0-9])/g, (_m, c: string) => c.toUpperCase());
+    if (camel !== key && !(camel in out)) out[camel] = value;
+  }
+  return out;
+}
+
 /** Media clips that carry speech (video with audio + transcript). */
 export function speechClips(p: Project): Clip[] {
   return p.clips.filter((c) => {
