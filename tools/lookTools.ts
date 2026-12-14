@@ -11,16 +11,26 @@ import { speechClips, sourceToTimeline } from './helpers';
 export function applyColorPreset(ctx: ToolContext, params: { name?: string } = {}): ToolResult {
   const p = ctx.project;
   const name = params.name ?? ctx.pack.color;
-  const preset = COLOR_PRESETS[name] ?? COLOR_PRESETS.natural;
+  const preset = COLOR_PRESETS[name];
+  if (!preset) {
+    return {
+      actions: [],
+      summary: `Unknown color look "${name}". Available: ${Object.keys(COLOR_PRESETS).join(', ')}.`,
+    };
+  }
   const actions: Action[] = [];
   let n = 0;
   for (const clip of p.clips) {
     if (clip.kind !== 'media') continue;
     const asset = getMedia(p, clip.mediaId);
     if (!asset || !(asset.type === 'video' || asset.type === 'image' || asset.type === 'generator')) continue;
-    for (const e of clip.effects) if (e.type === 'color' || e.type === 'vignette') actions.push({ type: 'remove_effect', clipId: clip.id, effectId: e.id });
+    // Replace the grade, keep a vignette the editor chose separately unless
+    // the requested look is the one that owns a vignette.
+    for (const e of clip.effects) if (e.type === 'color') actions.push({ type: 'remove_effect', clipId: clip.id, effectId: e.id });
     actions.push({ type: 'add_effect', clipId: clip.id, effect: { type: 'color', params: { ...preset.params } } });
-    if (name === 'cinematic') actions.push({ type: 'add_effect', clipId: clip.id, effect: { type: 'vignette', params: { amount: 0.35 } } });
+    if (name === 'cinematic' && !clip.effects.some((e) => e.type === 'vignette')) {
+      actions.push({ type: 'add_effect', clipId: clip.id, effect: { type: 'vignette', params: { amount: 0.35 } } });
+    }
     n++;
   }
   return { actions, summary: `Applied the "${preset.name}" color preset to ${n} visual clip${n === 1 ? '' : 's'}.`, stats: { clips: n, preset: name } };

@@ -16,6 +16,14 @@ const nameOf = (ctx: ToolContext, id: string) => {
   return c ? (c.name || c.text?.text || c.id) : id;
 };
 
+/** Finite number or undefined. Tool params come from agents and buttons, so
+ *  NaN/Infinity/'abc' must be ignored instead of poisoning an action. */
+const finite = (v: unknown): number | undefined => {
+  if (v == null || v === '') return undefined;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : undefined;
+};
+
 /**
  * Crop a clip to a rectangle (or extract that rectangle as a new clip).
  * Coordinates are fractions (0-1), percentages, or source pixels.
@@ -144,22 +152,26 @@ export function setClipLookTool(
   if (!clip) return { actions: [], summary: `No clip with id "${id}".`, warnings: ['Read the TIMELINE block and use the exact clip_id.'] };
   const actions: Action[] = [];
   const bits: string[] = [];
-  if (params.opacity !== undefined) {
-    const o = Math.min(Math.max(Number(params.opacity), 0), 1);
+  const opacity = finite(params.opacity);
+  if (opacity !== undefined) {
+    const o = Math.min(Math.max(opacity, 0), 1);
     actions.push({ type: 'set_transform', clipId: clip.id, patch: { opacity: o } });
     bits.push(`opacity ${Math.round(o * 100)}%`);
   }
-  if (params.fade_in !== undefined || params.fade_out !== undefined) {
+  const fadeIn = finite(params.fade_in);
+  const fadeOut = finite(params.fade_out);
+  if (fadeIn !== undefined || fadeOut !== undefined) {
+    const max = Math.max(0, clip.duration / 2);
     actions.push({
       type: 'set_fades', clipId: clip.id,
-      fadeIn: params.fade_in === undefined ? clip.fades.in : Math.max(0, Number(params.fade_in)),
-      fadeOut: params.fade_out === undefined ? clip.fades.out : Math.max(0, Number(params.fade_out)),
+      fadeIn: fadeIn === undefined ? clip.fades.in : Math.min(Math.max(fadeIn, 0), max),
+      fadeOut: fadeOut === undefined ? clip.fades.out : Math.min(Math.max(fadeOut, 0), max),
     });
     bits.push('fades');
   }
-  if (params.label !== undefined || params.blend_mode !== undefined) {
+  if (typeof params.label === 'string' || params.blend_mode !== undefined) {
     const patch: Record<string, unknown> = {};
-    if (params.label !== undefined) patch.label = String(params.label);
+    if (typeof params.label === 'string') patch.label = params.label;
     if (params.blend_mode !== undefined) {
       const bm = String(params.blend_mode) as BlendMode;
       if (!['normal', 'multiply', 'screen', 'overlay', 'darken', 'lighten', 'color-dodge', 'color-burn', 'hard-light', 'soft-light', 'difference', 'exclusion', 'hue', 'saturation', 'color', 'luminosity'].includes(bm)) {

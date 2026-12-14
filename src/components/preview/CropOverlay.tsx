@@ -20,7 +20,7 @@ import { useStore } from '../../state/store';
 import { useUI } from '../../state/ui';
 import { defaultTransform, getMedia, sourceTimeOf, uid, type Action, type Clip, type MediaAsset } from '../../../engine';
 import { deleteBlob, getBlob, putBlob } from '../../state/persistence';
-import { bakeClipCrop, needsBake, planBakeChunks } from '../../features/cropBake';
+import { bakeClipCrop, bakePartClip, needsBake, planBakeChunks } from '../../features/cropBake';
 import type { ExportQuality } from '../../../exporter/video';
 
 interface Rect { x: number; y: number; w: number; h: number } // source pixels
@@ -285,32 +285,45 @@ export function CropOverlay({ scale }: { scale: number }) {
       clipActions.push({
         type: 'add_clip',
         clip: {
-          id: newId, trackId: c.trackId, mediaId: id,
-          start: seg.start, duration: Math.min(seg.duration, result.duration), inPoint: 0,
-          name: `${c.name || source.name} · cropped${segments.length > 1 ? ` ${i + 1}/${segments.length}` : ''}`,
-          fit: 'contain',
+          id: newId,
+          ...bakePartClip(
+            c, seg, i, segments.length, id,
+            result.duration,
+            `${c.name || source.name} · cropped${segments.length > 1 ? ` ${i + 1}/${segments.length}` : ''}`,
+          ),
         },
       });
     }
+    // Only the baked clip itself is replaced. Group peers (a linked audio half,
+    // a grouped title, another split of a pinned layout) are left untouched:
+    // the replacement copies the clip's own volume/mute, so the audio half
+    // keeps carrying the sound and nothing grouped is silently deleted.
     const removeActions: Action[] = [
       { type: 'remove_clip', clipId: c.id, ripple: false },
-      // Linked A/V pairs would otherwise play original audio on top of the
-      // audio baked into the new parts.
-      ...(c.groupId
-        ? p.clips.filter((x) => x.groupId === c.groupId && x.id !== c.id)
-          .map((x) => ({ type: 'remove_clip' as const, clipId: x.id, ripple: false }))
-        : []),
     ];
     return { actions: [...mediaActions, ...removeActions, ...clipActions], newIds, parts: segments.length };
   };
 
-  /** Smart bake: skip clips that have no crop, quality-aware, cancellable. */
-  const bakeCrop = async (targets?: Clip[]) => {
+  /** Smart bake: skip clips that have no crop, quality-aware, cancellable.
+   *  `rectOverride` bakes the region currently drawn in the overlay even if it
+   *  has not been applied as the clip's crop yet. */
+  const bakeCrop = async (targets?: Clip[], rectOverride?: Rect) => {
     if (baking) { bakeAbort.current?.abort(); return; }
-    const p = useStore.getState().project;
-    const list = (targets ?? (clip ? [clip] : [])).filter(needsBake);
+    const seed = targets ?? (clip ? [clip] : []);
+    const patched = rectOverride
+      ? seed.map((c) => ({ ...c, transform: { ...c.transform, ...patchFromRect(rectOverride) } }))
+      : seed;
+    // A locked clip (or one on a locked track) must not be re-encoded and
+    // replaced behind the lock.
+    const unlocked = patched.filter((c) => !c.locked && !useStore.getState().project.tracks.find((t) => t.id === c.trackId)?.locked);
+    const list = unlocked.filter(needsBake);
     if (!list.length) {
-      useUI.getState().toast('Nothing to bake — these clips have no crop.', 'info');
+      useUI.getState().toast(
+        patched.length && !unlocked.length
+          ? 'These clips are locked. Unlock them to bake.'
+          : 'Nothing to bake — these clips have no crop.',
+        'info',
+      );
       return;
     }
     const ctrl = new AbortController();
@@ -456,7 +469,7 @@ export function CropOverlay({ scale }: { scale: number }) {
       )}
       <div className="absolute bottom-1.5 left-1/2 z-20 flex max-w-[calc(100%-0.75rem)] -translate-x-1/2 flex-wrap items-center justify-center gap-1 rounded-lg border border-line bg-ink-950/90 px-1.5 py-1 shadow-panel">
         <button className="btn-ghost px-2 py-1 text-[clamp(9px,2.2vw,11px)] leading-tight" onClick={applyCrop} disabled={!rect || !size || baking} title="Crop the original clip (non-destructive)">Apply Crop</button>
-        <button className="btn-ghost px-2 py-1 text-[clamp(9px,2.2vw,11px)] leading-tight" onClick={() => void bakeCrop()}
+        <button className="btn-ghost px-2 py-1 text-[clamp(9px,2.2vw,11px)] leading-tight" onClick={() => void bakeCrop(undefined, rect ?? undefined)}
           disabled={!rect || !size || (!baking && clip?.kind !== 'media')}
           title={baking ? 'Cancel the crop bake' : 'Physically keep only this region: re-encodes the whole clip into a new file. The original stays untouched.'}>
           {baking ? 'Cancel bake' : 'Bake crop to file'}
