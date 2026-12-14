@@ -153,6 +153,30 @@ export const ACTION_SCHEMA: Record<Action['type'], string> = {
 };
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+/** Keep a finite number, else fall back. `??` does not catch NaN/Infinity. */
+const finiteOr = (v: number | undefined, fallback: number) => (Number.isFinite(v) ? (v as number) : fallback);
+
+/** Clamp a transform patch onto a base: drop non-finite fields and keep at
+ *  least 5% of the frame. Shared by set_transform and add_clip so a malformed
+ *  AI/tool action can never make a clip invisible or NaN. */
+function sanitizeTransform(patch: Partial<Transform> | undefined, base: Transform = defaultTransform()): Transform {
+  const out: Transform = { ...base };
+  if (patch) {
+    for (const [k, v] of Object.entries(patch)) {
+      if (typeof v === 'number' && Number.isFinite(v)) (out as unknown as Record<string, number>)[k] = v;
+    }
+  }
+  for (const k of ['cropL', 'cropR', 'cropT', 'cropB'] as const) out[k] = clamp(out[k], 0, 1);
+  const fitCrop = (a: 'cropL' | 'cropT', b: 'cropR' | 'cropB') => {
+    const excess = out[a] + out[b] - 0.95;
+    if (excess <= 0) return;
+    out[a] = Math.max(0, out[a] - excess / 2);
+    out[b] = Math.max(0, out[b] - excess / 2);
+  };
+  fitCrop('cropL', 'cropR');
+  fitCrop('cropT', 'cropB');
+  return out;
+}
 
 /** Apply overwrite/insert placement after a clip has been added or moved.
  * 'snap' (the legacy default) leaves the gap-clamping in normalizeClip alone. */
@@ -205,12 +229,35 @@ function placeClip(p: Project, c: Clip, mode?: PlacementMode): void {
     if (o.start >= c.start - 1e-6 && oe <= end + 1e-6) {
       p.clips = p.clips.filter((x) => x.id !== o.id);
     } else if (o.start < c.start) {
+      // Tail trim: clamp everything that is expressed in clip-local time.
       o.duration = Math.max(0.04, c.start - o.start);
+      o.keyframes = o.keyframes.filter((k) => k.time <= o.duration + 1e-6);
+      o.fades.in = Math.min(o.fades.in, o.duration / 2);
+      o.fades.out = Math.min(o.fades.out, o.duration / 2);
+      if (o.speedPoints) o.speedPoints = o.speedPoints.filter((pt) => pt.t <= o.duration + 1e-6);
+      if (o.text?.words) o.text.words = o.text.words.filter((w) => w.start < o.duration);
     } else {
+      // Head trim: re-anchor the source and shift clip-local times by `cut`.
       const cut = end - o.start;
-      o.inPoint += o.kind === 'media' && !o.reversed ? cut * o.speed : 0;
+      const ramp = o.speedPoints ? splitSpeedPoints(o, cut).right : undefined;
+      if (o.kind === 'media' && !o.reversed) {
+        const oMedia = getMedia(p, o.mediaId);
+        o.inPoint = Math.max(0, forwardSourceTime(o, cut));
+        if (oMedia && oMedia.type !== 'image') o.inPoint = Math.min(o.inPoint, Math.max(0, oMedia.duration - 0.04));
+      }
       o.start = end;
       o.duration = Math.max(0.04, o.duration - cut);
+      o.keyframes = o.keyframes
+        .filter((k) => k.time >= cut - 1e-6)
+        .map((k) => ({ ...k, time: k.time - cut }));
+      o.fades.in = Math.min(o.fades.in, o.duration / 2);
+      o.fades.out = Math.min(o.fades.out, o.duration / 2);
+      o.speedPoints = ramp;
+      if (o.text?.words) {
+        o.text.words = o.text.words
+          .filter((w) => w.end > cut)
+          .map((w) => ({ ...w, start: Math.max(0, w.start - cut), end: w.end - cut }));
+      }
     }
   }
 }
@@ -220,6 +267,27 @@ function lockedPeers(p: Project, c: Clip): Clip[] {
   const t = p.tracks.find((x) => x.id === c.trackId);
   if (!t?.layoutLocked || c.kind !== 'media') return [];
   return p.clips.filter((x) => x.trackId === t.id && x.kind === 'media');
+}
+
+/** Nearest start that does not overlap any occupant for `dur` seconds. Used by
+ *  clip creation and by plain moves so two media clips can never invisibly
+ *  stack on one track. */
+function nearestFreeStart(occupants: { start: number; duration: number }[], start: number, dur: number): number {
+  if (!occupants.some((o) => start < o.start + o.duration - 1e-6 && o.start < start + dur - 1e-6)) return start;
+  const gaps: { lo: number; hi: number }[] = [];
+  let prevEnd = 0;
+  for (const o of [...occupants].sort((a, b) => a.start - b.start)) {
+    if (o.start - prevEnd >= dur - 1e-6) gaps.push({ lo: prevEnd, hi: Math.max(prevEnd, o.start - dur) });
+    prevEnd = Math.max(prevEnd, o.start + o.duration);
+  }
+  gaps.push({ lo: prevEnd, hi: Infinity });
+  let best = start, bestD = Infinity;
+  for (const g of gaps) {
+    const c = Math.min(Math.max(start, g.lo), g.hi);
+    const dist = Math.abs(c - start);
+    if (dist < bestD - 1e-9) { bestD = dist; best = c; }
+  }
+  return Math.max(0, best);
 }
 
 function normalizeClip(p: Project, partial: Partial<Clip> & { trackId: string; start: number; duration: number }, mode?: PlacementMode): Clip {
@@ -249,26 +317,18 @@ function normalizeClip(p: Project, partial: Partial<Clip> & { trackId: string; s
   // one drawn later swallows clicks), so a new media clip landing on occupied
   // space is clamped into the nearest free gap instead. Text/motif clips are
   // overlay layers and may legitimately share the text track.
-  const dur = Number.isFinite(partial.duration) ? Math.max(0.04, partial.duration) : 0.04;
+  const speed = clamp(finiteOr(partial.speed, 1), 0.1, 8);
+  let inPoint = Number.isFinite(partial.inPoint) ? Math.max(0, partial.inPoint ?? 0) : 0;
+  let dur = Number.isFinite(partial.duration) ? Math.max(0.04, partial.duration) : 0.04;
+  // Never reference past the end of the source: a stale AI action used to
+  // create a clip that could never draw a frame.
+  if (kind === 'media' && media && media.type !== 'image') {
+    inPoint = Math.min(inPoint, Math.max(0, media.duration - 0.04));
+    dur = Math.min(dur, Math.max(0.04, (media.duration - inPoint) / speed));
+  }
   let start = Number.isFinite(partial.start) ? Math.max(0, partial.start) : 0;
   if (kind === 'media' && (!mode || mode === 'snap')) {
-    const others = p.clips.filter((c) => c.trackId === trackId).sort((a, b) => a.start - b.start);
-    if (others.some((o) => start < o.start + o.duration - 1e-6 && o.start < start + dur - 1e-6)) {
-      const gaps: { lo: number; hi: number }[] = [];
-      let prevEnd = 0;
-      for (const o of others) {
-        if (o.start - prevEnd >= dur - 1e-6) gaps.push({ lo: prevEnd, hi: Math.max(prevEnd, o.start - dur) });
-        prevEnd = Math.max(prevEnd, o.start + o.duration);
-      }
-      gaps.push({ lo: prevEnd, hi: Infinity });
-      let bestD = Infinity;
-      for (const g of gaps) {
-        const c = Math.min(Math.max(start, g.lo), g.hi);
-        const d = Math.abs(c - start);
-        if (d < bestD - 1e-9) { bestD = d; start = c; }
-      }
-      start = Math.max(0, start);
-    }
+    start = nearestFreeStart(p.clips.filter((c) => c.trackId === trackId), start, dur);
   }
   return {
     id: partial.id ?? detUid('clip'),
@@ -278,18 +338,29 @@ function normalizeClip(p: Project, partial: Partial<Clip> & { trackId: string; s
     kind,
     start,
     duration: dur,
-    inPoint: Number.isFinite(partial.inPoint) ? Math.max(0, partial.inPoint ?? 0) : 0,
-    speed: clamp(partial.speed ?? 1, 0.1, 8),
-    transform: { ...defaultTransform(), ...(partial.transform ?? {}) },
+    inPoint,
+    speed,
+    transform: sanitizeTransform(partial.transform),
     fit: partial.fit ?? 'cover',
-    volume: partial.volume ?? 1,
-    fades: partial.fades ?? { in: 0, out: 0 },
-    effects: (partial.effects ?? []).map((f) => ({ ...f, id: f.id || detUid('fx') })),
-    keyframes: (partial.keyframes ?? []).map((k) => ({ ...k, id: k.id || detUid('kf') })),
+    volume: Math.max(0, finiteOr(partial.volume, 1)),
+    fades: {
+      in: clamp(finiteOr(partial.fades?.in, 0), 0, dur / 2),
+      out: clamp(finiteOr(partial.fades?.out, 0), 0, dur / 2),
+    },
+    effects: (partial.effects ?? []).map((f) => ({
+      ...f,
+      id: f.id || detUid('fx'),
+      params: Object.fromEntries(Object.entries(f.params ?? {}).filter(([, v]) => typeof v !== 'number' || Number.isFinite(v))),
+    })),
+    keyframes: (partial.keyframes ?? [])
+      .filter((k) => Number.isFinite(k.time) && Number.isFinite(k.value))
+      .map((k) => ({ ...k, id: k.id || detUid('kf'), time: clamp(k.time, 0, dur) })),
     text: partial.text,
     motif: partial.motif,
     drawing: partial.drawing,
-    speedPoints: partial.speedPoints,
+    speedPoints: partial.speedPoints
+      ?.filter((pt) => Number.isFinite(pt.t) && Number.isFinite(pt.speed))
+      .map((pt) => ({ t: Math.max(0, pt.t), speed: clamp(pt.speed, 0.1, 8) })),
     reversed: partial.reversed ?? false,
     preservePitch: partial.preservePitch,
     audioTrackId: partial.audioTrackId,
@@ -406,10 +477,23 @@ function moveCut(p: Project, left: Clip, right: Clip, delta: number): number {
   // negative local time, so the incoming source frame moves back with the cut.
   const newIn = right.kind === 'media' ? Math.max(0, forwardSourceTime(right, d)) : right.inPoint;
 
+  const speedAtCut = d > 0 ? speedAtLocal(right, d) : 0;
   left.duration = left.duration + d;
   right.start = Math.max(0, oldRightStart + d);
   right.duration = right.duration - d;
   right.inPoint = newIn;
+
+  // A speed ramp is expressed in clip-local time, so it shifts with the head
+  // exactly like keyframes. Leaving points past the new duration would make
+  // the source mapping read outside the clip.
+  if (right.speedPoints) {
+    const shifted = right.speedPoints
+      .filter((pt) => pt.t > d + 1e-6)
+      .map((pt) => ({ ...pt, t: pt.t - d }));
+    if (d > 0) shifted.unshift({ t: 0, speed: speedAtCut });
+    right.speedPoints = shifted.filter((pt) => pt.t <= right.duration + 1e-6);
+  }
+  if (left.speedPoints) left.speedPoints = left.speedPoints.filter((pt) => pt.t <= left.duration + 1e-6);
 
   // Clip-local times shift with the head, exactly like a split would.
   right.keyframes = right.keyframes
@@ -422,8 +506,10 @@ function moveCut(p: Project, left: Clip, right: Clip, delta: number): number {
   }
 
   left.keyframes = left.keyframes.filter((k) => k.time <= left.duration + 1e-6);
+  left.fades.in = Math.min(left.fades.in, left.duration / 2);
   left.fades.out = Math.min(left.fades.out, left.duration / 2);
   right.fades.in = Math.min(right.fades.in, right.duration / 2);
+  right.fades.out = Math.min(right.fades.out, right.duration / 2);
   return d;
 }
 
@@ -500,7 +586,12 @@ export function applyAction(project: Project, action: Action): Project {
       }
       case 'set_track': {
         const t = p.tracks.find((x) => x.id === action.trackId);
-        if (t) Object.assign(t, action.patch);
+        if (t) {
+          const patch = { ...action.patch };
+          if (patch.volume != null) patch.volume = Math.max(0, finiteOr(patch.volume, t.volume ?? 1));
+          if (patch.height != null) patch.height = clamp(finiteOr(patch.height, t.height ?? 72), 24, 400);
+          Object.assign(t, patch);
+        }
         break;
       }
       case 'lock_layout': {
@@ -628,30 +719,61 @@ export function applyAction(project: Project, action: Action): Project {
         const c = clip(action.clipId);
         if (!c) break;
         const media = getMedia(p, c.mediaId);
+        const oldStart = c.start, oldDur = c.duration;
+        let start = c.start, dur = c.duration;
+        let explicitIn: number | undefined;
         if (action.start != null && Number.isFinite(action.start)) {
-          const delta = action.start - c.start;
-          // Forward clips re-anchor at the mapped source position. Reversed
-          // clips anchor at the segment end (inPoint), so trimming the head
-          // only shortens the run — the anchor must NOT move.
-          // Re-anchor with the original start and `forwardSourceTime`; calling
-          // `sourceTimeOf(c, action.start)` clamps local time at `c.start`,
-          // making a leftward trim (`delta < 0`) leave `inPoint` unchanged and
-          // shift the picture. `forwardSourceTime` accepts negative local time.
-          if (c.kind === 'media' && !c.reversed) c.inPoint = Math.max(0, forwardSourceTime(c, delta));
-          c.start = Math.max(0, action.start);
-          c.duration = Math.max(0.04, c.duration - delta);
+          start = Math.max(0, action.start);
+          dur = Math.max(0.04, c.duration - (start - c.start));
         }
+        if (action.duration != null && Number.isFinite(action.duration)) dur = Math.max(0.04, action.duration);
         // The UI trim gesture supplies inPoint; it must not overwrite the
-        // ramp-aware re-anchor computed above.
-        if (action.inPoint != null && action.start == null && Number.isFinite(action.inPoint)) c.inPoint = Math.max(0, action.inPoint);
-        if (action.duration != null && Number.isFinite(action.duration)) c.duration = Math.max(0.04, action.duration);
+        // ramp-aware re-anchor computed below.
+        if (action.inPoint != null && action.start == null && Number.isFinite(action.inPoint)) explicitIn = Math.max(0, action.inPoint);
+
+        // Media clips may not overlap a neighbour on their track: clamp the
+        // requested interval to the gap, exactly like the Timeline drag does.
+        if (c.kind === 'media') {
+          const hr = sourceHeadroom(p, c);
+          // Clamp both directions to the unused source on each side.
+          if (!c.reversed) {
+            start = Math.max(start, oldStart - hr.head);
+            start = Math.min(start, oldStart + hr.up);
+          }
+          for (const o of p.clips) {
+            if (o.id === c.id || o.trackId !== c.trackId) continue;
+            const oe = o.start + o.duration;
+            if (start >= oe - 1e-6 || o.start >= start + dur - 1e-6) continue;
+            if (oe <= oldStart + 1e-6) {
+              const shift = oe - start;
+              if (shift > 0) { start += shift; dur -= shift; }
+            } else if (o.start >= oldStart + oldDur - 1e-6) {
+              dur = Math.min(dur, o.start - start);
+            }
+          }
+          if (dur < 0.04) { start = oldStart; dur = oldDur; }
+        }
+
+        // Forward clips re-anchor at the mapped source position. Reversed
+        // clips anchor at the segment end (inPoint), so trimming the head
+        // only shortens the run — the anchor must NOT move.
+        // Re-anchor with the original start and `forwardSourceTime`; calling
+        // `sourceTimeOf(c, action.start)` clamps local time at `c.start`,
+        // making a leftward trim (`delta < 0`) leave `inPoint` unchanged and
+        // shift the picture. `forwardSourceTime` accepts negative local time.
+        if (c.kind === 'media' && !c.reversed) c.inPoint = Math.max(0, forwardSourceTime(c, start - oldStart));
+        c.start = start;
+        c.duration = dur;
+        if (explicitIn != null) c.inPoint = explicitIn;
         if (media && c.kind === 'media' && media.type !== 'image') {
           // Source headroom is measured in TIMELINE seconds and honors speed
           // ramps + `consumedSource`, not `media.duration / c.speed` on a
-          // constant-`c.speed` assumption. `c.duration + tail` is the longest
-          // this clip can grow without consuming past the end of source.
-          const maxDur = c.duration + sourceHeadroom(p, c).tail;
-          c.duration = Math.min(c.duration, Math.max(0.04, maxDur));
+          // constant-`c.speed` assumption. This also SHRINKS an already
+          // over-long clip, which `c.duration + tail` (tail 0) did not.
+          const rate = c.duration > 1e-6 ? Math.max(1e-6, consumedSource(c) / c.duration) : Math.max(0.1, c.speed);
+          c.duration = Math.min(c.duration, Math.max(0.04, (media.duration - c.inPoint) / rate));
+          // Defensive: a re-anchor must never leave inPoint past the source.
+          c.inPoint = Math.min(c.inPoint, Math.max(0, media.duration - 0.04));
         }
         c.keyframes = c.keyframes.filter((k) => k.time <= c.duration + 0.001);
         // A long fade on a now-short clip leaves almost the whole clip black.
@@ -730,15 +852,29 @@ export function applyAction(project: Project, action: Action): Project {
         if (!c || c.kind !== 'media' || !Number.isFinite(action.duration)) break;
         const span = Math.max(0, consumedSource(c));
         if (!(span > 0) || c.duration <= 1e-6) break;
-        const target = Math.max(MIN_CLIP, action.duration);
+        // Never stretch into the next clip on the track: the clip grows from
+        // its own start, so the following clip's start is the hard limit.
+        const next = p.clips
+          .filter((o) => o.id !== c.id && o.trackId === c.trackId && o.start >= c.start + c.duration - 1e-6)
+          .sort((a, b) => a.start - b.start)[0];
+        const target = Math.max(MIN_CLIP, Math.min(action.duration, next ? next.start - c.start : Infinity));
         const speed = clamp(span / target, 0.1, 8);
         const ratio = (span / speed) / c.duration;
         c.speed = speed;
         c.speedPoints = undefined;
         c.duration = span / speed;
-        for (const k of c.keyframes) k.time *= ratio;
-        if (c.text?.words) for (const w of c.text.words) { w.start *= ratio; w.end *= ratio; }
-        c.fades = { in: c.fades.in * ratio, out: c.fades.out * ratio };
+        c.keyframes = c.keyframes
+          .map((k) => ({ ...k, time: k.time * ratio }))
+          .filter((k) => k.time <= c.duration + 1e-6);
+        if (c.text?.words) {
+          c.text.words = c.text.words
+            .map((w) => ({ ...w, start: w.start * ratio, end: Math.min(c.duration, w.end * ratio) }))
+            .filter((w) => w.end > 0);
+        }
+        c.fades = {
+          in: Math.min(c.fades.in * ratio, c.duration / 2),
+          out: Math.min(c.fades.out * ratio, c.duration / 2),
+        };
         break;
       }
       case 'ripple_trim': {
@@ -755,6 +891,7 @@ export function applyAction(project: Project, action: Action): Project {
           c.duration = c.duration + d;
           shiftFollowing(p, [c.trackId], oldEnd, d, true);
           for (const m of p.markers) if (m.time > oldEnd + 1e-6) m.time += d;
+          c.fades.in = Math.min(c.fades.in, c.duration / 2);
           c.fades.out = Math.min(c.fades.out, c.duration / 2);
           c.keyframes = c.keyframes.filter((k) => k.time <= c.duration + 1e-6);
         } else {
@@ -774,6 +911,7 @@ export function applyAction(project: Project, action: Action): Project {
             .filter((k) => k.time >= d - 1e-6)
             .map((k) => ({ ...k, time: k.time - d }));
           c.fades.in = Math.min(c.fades.in, c.duration / 2);
+          c.fades.out = Math.min(c.fades.out, c.duration / 2);
         }
         break;
       }
@@ -794,12 +932,17 @@ export function applyAction(project: Project, action: Action): Project {
           c.trackId = action.trackId;
         }
         if (action.start != null && Number.isFinite(action.start)) c.start = Math.max(0, action.start);
-        if (action.mode) placeClip(p, c, action.mode);
+        if (action.mode && action.mode !== 'snap') placeClip(p, c, action.mode);
+        // Plain move (the default UI path): keep media clips from overlapping.
+        // The Timeline pre-resolves a free start, but AI/tool callers do not.
+        if ((!action.mode || action.mode === 'snap') && c.kind === 'media') {
+          c.start = nearestFreeStart(p.clips.filter((x) => x.trackId === c.trackId && x.id !== c.id), c.start, c.duration);
+        }
         break;
       }
       case 'set_speed': {
         const c = clip(action.clipId);
-        if (!c || c.kind !== 'media') break;
+        if (!c || c.kind !== 'media' || !Number.isFinite(action.speed)) break;
         const speed = clamp(action.speed, 0.1, 8);
         // Ramp- and direction-aware. For a reversed clip sourceTimeOf at the
         // end equals inPoint, which used to collapse the clip to zero length.
@@ -818,7 +961,7 @@ export function applyAction(project: Project, action: Action): Project {
         const c = clip(action.clipId);
         if (!c || c.kind !== 'media') break;
         const pts = [...action.points]
-          .filter((pt) => Number.isFinite(pt.t) && Number.isFinite(pt.speed) && pt.t >= 0)
+          .filter((pt) => Number.isFinite(pt.t) && Number.isFinite(pt.speed) && pt.t >= 0 && pt.t <= c.duration)
           .sort((a, b) => a.t - b.t)
           .map((pt) => ({ t: pt.t, speed: clamp(pt.speed, 0.1, 8) }));
         c.speedPoints = pts.length ? pts : undefined;
@@ -829,27 +972,8 @@ export function applyAction(project: Project, action: Action): Project {
         if (!c) break;
         // Sanitize before writing: a NaN/Infinity or an over-1 crop total from
         // a stale AI action silently makes a clip invisible (drawW becomes
-        // NaN) or unmatchable by the overlay. Transform fields are all
-        // numbers, so non-numeric values are dropped.
-        const patch: Partial<Transform> = {};
-        for (const [k, v] of Object.entries(action.patch)) {
-          if (typeof v === 'number' && Number.isFinite(v)) (patch as Record<string, number>)[k] = v;
-        }
-        for (const k of ['cropL', 'cropR', 'cropT', 'cropB'] as const) {
-          if (patch[k] != null) patch[k] = clamp(patch[k]!, 0, 1);
-        }
-        // Keep at least 5% of the frame on each axis.
-        const fitCrop = (a: 'cropL' | 'cropT', b: 'cropR' | 'cropB') => {
-          const av = patch[a] ?? c.transform[a], bv = patch[b] ?? c.transform[b];
-          const excess = av + bv - 0.95;
-          if (excess <= 0) return;
-          const aPatched = patch[a] != null, bPatched = patch[b] != null;
-          if (aPatched && bPatched) { patch[a] = Math.max(0, av - excess / 2); patch[b] = Math.max(0, bv - excess / 2); }
-          else if (aPatched) patch[a] = Math.max(0, av - excess);
-          else if (bPatched) patch[b] = Math.max(0, bv - excess);
-        };
-        fitCrop('cropL', 'cropR');
-        fitCrop('cropT', 'cropB');
+        // NaN) or unmatchable by the overlay.
+        const patch = sanitizeTransform(action.patch, c.transform);
         const peers = lockedPeers(p, c);
         // One edit updates the whole pinned layout, not just the clicked split.
         for (const target of peers.length ? peers : [c]) Object.assign(target.transform, patch);
@@ -870,19 +994,31 @@ export function applyAction(project: Project, action: Action): Project {
           const asset = getMedia(p, c.mediaId);
           if (!asset?.audioTracks?.some((t) => t.id === patch.audioTrackId)) delete patch.audioTrackId;
         }
+        if (patch.volume != null) patch.volume = Math.max(0, finiteOr(patch.volume, 1));
+        if (patch.mask) {
+          const m = { ...patch.mask };
+          for (const k of ['x', 'y', 'w', 'h', 'feather'] as const) {
+            if (m[k] != null) m[k] = Math.max(0, finiteOr(m[k], 0));
+          }
+          if (m.points) m.points = m.points.filter((pt) => Number.isFinite(pt.x) && Number.isFinite(pt.y));
+          patch.mask = m;
+        }
         Object.assign(c, patch);
         break;
       }
       case 'set_fades': {
         const c = clip(action.clipId);
         if (!c) break;
-        if (action.fadeIn != null) c.fades.in = clamp(action.fadeIn, 0, c.duration / 2);
-        if (action.fadeOut != null) c.fades.out = clamp(action.fadeOut, 0, c.duration / 2);
+        if (action.fadeIn != null) c.fades.in = clamp(finiteOr(action.fadeIn, 0), 0, c.duration / 2);
+        if (action.fadeOut != null) c.fades.out = clamp(finiteOr(action.fadeOut, 0), 0, c.duration / 2);
         break;
       }
       case 'add_effect': {
         const c = clip(action.clipId);
-        if (c) c.effects.push({ id: action.effect.id ?? detUid('fx'), type: action.effect.type, enabled: action.effect.enabled ?? true, params: action.effect.params ?? {} });
+        if (c) c.effects.push({
+          id: action.effect.id ?? detUid('fx'), type: action.effect.type, enabled: action.effect.enabled ?? true,
+          params: Object.fromEntries(Object.entries(action.effect.params ?? {}).filter(([, v]) => typeof v !== 'number' || Number.isFinite(v))),
+        });
         break;
       }
       case 'remove_effect': {
@@ -897,7 +1033,12 @@ export function applyAction(project: Project, action: Action): Project {
         const c = clip(action.clipId);
         const e = c?.effects.find((x) => x.id === action.effectId);
         if (e) {
-          if (action.params) Object.assign(e.params, action.params);
+          if (action.params) {
+            for (const [k, v] of Object.entries(action.params)) {
+              if (typeof v === 'number' && !Number.isFinite(v)) continue;
+              e.params[k] = v;
+            }
+          }
           if (action.enabled != null) e.enabled = action.enabled;
         }
         break;
@@ -921,6 +1062,7 @@ export function applyAction(project: Project, action: Action): Project {
       case 'add_keyframe': {
         const c = clip(action.clipId);
         if (!c || lockedPeers(p, c).length) break; // pinned layout has no animated geometry
+        if (!Number.isFinite(action.time) || !Number.isFinite(action.value)) break;
         const existing = c.keyframes.find((k) => k.path === action.path && Math.abs(k.time - action.time) < 0.005);
         if (existing) { existing.value = action.value; existing.easing = action.easing ?? existing.easing; }
         else c.keyframes.push({ id: detUid('kf'), path: action.path, time: clamp(action.time, 0, c.duration), value: action.value, easing: action.easing ?? 'easeInOut' });
@@ -933,8 +1075,8 @@ export function applyAction(project: Project, action: Action): Project {
         if (k && c) {
           // Mirror add_keyframe: a keyframe outside the clip never evaluates,
           // and `evalKeyframes` would silently shift interpolation/base.
-          if (action.time != null) k.time = clamp(action.time, 0, c.duration);
-          if (action.value != null) k.value = action.value;
+          if (action.time != null && Number.isFinite(action.time)) k.time = clamp(action.time, 0, c.duration);
+          if (action.value != null && Number.isFinite(action.value)) k.value = action.value;
           if (action.easing) k.easing = action.easing;
         }
         break;
@@ -1011,7 +1153,7 @@ export function applyAction(project: Project, action: Action): Project {
       }
       case 'lift_range': {
         const { start, end } = action;
-        if (!(end > start)) break;
+        if (!Number.isFinite(start) || !Number.isFinite(end) || !(end > start)) break;
         const ids = action.trackIds?.filter((id) => p.tracks.some((t) => t.id === id));
         if (action.trackIds && !ids?.length) break;
         p.clips = p.clips.filter((c) => {
@@ -1023,7 +1165,7 @@ export function applyAction(project: Project, action: Action): Project {
       case 'ripple_delete_range': {
         const { start, end } = action;
         const len = end - start;
-        if (len <= 0) break;
+        if (!Number.isFinite(start) || !Number.isFinite(end) || len <= 0) break;
         let ids = action.trackIds ?? null;
         if (ids) {
           ids = ids.filter((id) => p.tracks.some((t) => t.id === id));
@@ -1092,6 +1234,8 @@ export function applyAction(project: Project, action: Action): Project {
         break;
       }
       case 'insert_gap': {
+        // A NaN or negative gap used to shift every clip to NaN / backwards.
+        if (!Number.isFinite(action.time) || !Number.isFinite(action.duration) || action.duration <= 0) break;
         let ids = action.trackIds ?? null;
         if (ids) {
           ids = ids.filter((id) => p.tracks.some((t) => t.id === id));
@@ -1155,7 +1299,14 @@ export function applyAction(project: Project, action: Action): Project {
         break;
       }
       case 'set_settings': {
-        Object.assign(p.settings, action.patch);
+        const patch = { ...action.patch };
+        // A non-finite canvas size poisons every later render/export.
+        for (const k of ['width', 'height', 'fps', 'sampleRate'] as const) {
+          if (k in patch && !(Number.isFinite(patch[k]) && (patch[k] as number) > 0)) delete patch[k];
+        }
+        if (patch.width != null) patch.width = Math.round(clamp(patch.width, 16, 7680));
+        if (patch.height != null) patch.height = Math.round(clamp(patch.height, 16, 4320));
+        Object.assign(p.settings, patch);
         break;
       }
       case 'set_style_pack': {
