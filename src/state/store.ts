@@ -416,7 +416,13 @@ export const useStore = create<State>()((set, get) => {
           try {
             savedVersions = (await loadVersions(recent.id)).map(({ projectId: _projectId, ...v }) => v);
           } catch { /* version store unavailable — keep working without it */ }
-          set({ project: history.current, versions: savedVersions, lint: relint(history.current), ready: true, canUndo: false, canRedo: false });
+          // The document came from disk: saying "Not saved yet" here would
+          // make a returning user think their work is at risk.
+          set({
+            project: history.current, versions: savedVersions, lint: relint(history.current),
+            ready: true, canUndo: false, canRedo: false,
+            saveStatus: 'saved', lastSaved: recent.updatedAt ?? Date.now(),
+          });
           return;
         }
       } catch { /* storage unavailable — start fresh */ }
