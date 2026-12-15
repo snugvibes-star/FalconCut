@@ -205,6 +205,9 @@ export function Timeline() {
      the space they need; all pointer math uses this same value. */
   const HEADER_W = device === 'phone' ? 104 : device === 'tablet' ? 132 : 150;
   const scrollRef = useRef<HTMLDivElement>(null);
+  /** Viewport width kept fresh by a ResizeObserver: the playback follow effect
+   *  must not read clientWidth (a forced layout) on every playhead tick. */
+  const scrollViewportW = useRef(0);
   const contentRef = useRef<HTMLDivElement>(null);
   const [drag, setDrag] = useState<(DragState & { curStart: number; curDuration: number; curInPoint: number; curTrack: string }) | null>(null);
   const [snapLine, setSnapLine] = useState<number | null>(null);
@@ -266,6 +269,17 @@ export function Timeline() {
   const contentW = Math.max(600, (dur + 6) * zoom);
   const tracks = [...project.tracks].sort((a, b) => Number(b.kind === 'text') - Number(a.kind === 'text'));
 
+  /* Track the scroll viewport's width off the layout path (the follow effect
+     below runs at playback rate). */
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    scrollViewportW.current = el.clientWidth;
+    const ro = new ResizeObserver(() => { scrollViewportW.current = el.clientWidth; });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
   /* Follow the playhead during playback, but never fight a manual scroll:
      wheel / scrollbar input suspends following for a few seconds. */
   useEffect(() => {
@@ -274,11 +288,12 @@ export function Timeline() {
     if (!el || Date.now() < followSuspendRef.current) return;
     const x = HEADER_W + playhead * zoom;
     const left = el.scrollLeft;
-    const right = left + el.clientWidth;
+    const vw = scrollViewportW.current || el.clientWidth;
+    const right = left + vw;
     const rightPad = 72;
     const leftPad = HEADER_W + 24;
     if (x > right - rightPad) {
-      el.scrollLeft = Math.max(0, x - el.clientWidth + rightPad);
+      el.scrollLeft = Math.max(0, x - vw + rightPad);
     } else if (x < left + leftPad) {
       el.scrollLeft = Math.max(0, x - leftPad);
     }
@@ -1357,7 +1372,7 @@ export function Timeline() {
           )}
 
           {/* playhead */}
-          <div className="absolute top-0 bottom-0 z-40 pointer-events-none" style={{ left: HEADER_W + playhead * zoom }}>
+          <div className="absolute top-0 bottom-0 z-40 pointer-events-none" style={{ left: HEADER_W, transform: `translateX(${playhead * zoom}px)` }}>
             <div className="w-px h-full bg-paper" style={{ boxShadow: '0 0 6px rgba(255,255,255,0.25)' }} />
             <div className="absolute top-0 -translate-x-1/2 w-0 h-0" style={{ borderLeft: '5px solid transparent', borderRight: '5px solid transparent', borderTop: '7px solid #FB7185' }} />
           </div>

@@ -96,7 +96,7 @@ export function RightPanel({ overlayOpen, onOverlayClose }: RightPanelProps) {
     if (!overlayOpen) return null;
     return (
       <aside
-        className="absolute inset-y-0 right-0 z-30 flex flex-col bg-ink-900 border-l border-line shadow-panel max-w-full pb-[env(safe-area-inset-bottom)]"
+        className="cf-drawer-right absolute inset-y-0 right-0 z-30 flex flex-col bg-ink-900 border-l border-line shadow-panel max-w-full pb-[env(safe-area-inset-bottom)]"
         style={{ width: device === 'phone' ? '100%' : `min(${width}px, 85vw)` }}
         role="dialog"
         aria-label="Inspector and tools panel"

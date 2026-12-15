@@ -103,7 +103,7 @@ export function MediaLibrary({ overlayOpen, onOverlayClose }: MediaLibraryProps)
     if (!overlayOpen) return null;
     return (
       <aside
-        className="absolute inset-y-0 left-0 z-30 flex flex-col bg-ink-900 border-r border-line shadow-panel max-w-full pb-[env(safe-area-inset-bottom)]"
+        className="cf-drawer-left absolute inset-y-0 left-0 z-30 flex flex-col bg-ink-900 border-r border-line shadow-panel max-w-full pb-[env(safe-area-inset-bottom)]"
         style={{ width: device === 'phone' ? '100%' : `min(${width}px, 85vw)` }}
         role="dialog"
         aria-label="Media and tools panel"

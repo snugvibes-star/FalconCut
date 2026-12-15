@@ -12,11 +12,25 @@ export function Dialog({ title, onClose, children }: { title: string; onClose: (
   closeRef.current = onClose;
   const titleId = useId();
   const [viewportH, setViewportH] = useState(() => window.visualViewport?.height ?? window.innerHeight);
+  const [closing, setClosing] = useState(false);
+  const closingRef = useRef(false);
+
+  /* Close through a short exit animation: an instant unmount after a click
+     reads as a flicker, especially on a phone. The timeout is the animation
+     length; repeated close requests are ignored. */
+  const requestClose = () => {
+    if (closingRef.current) return;
+    closingRef.current = true;
+    setClosing(true);
+    window.setTimeout(() => closeRef.current(), 160);
+  };
+  const requestCloseRef = useRef(requestClose);
+  requestCloseRef.current = requestClose;
 
   useEffect(() => {
     const el = ref.current!;
     el.show();
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.preventDefault(); closeRef.current(); } };
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.preventDefault(); requestCloseRef.current(); } };
     document.addEventListener('keydown', onKey);
     const vv = window.visualViewport;
     const onResize = () => setViewportH(vv?.height ?? window.innerHeight);
@@ -31,18 +45,19 @@ export function Dialog({ title, onClose, children }: { title: string; onClose: (
   /* Virtual keyboard: 100dvh does not shrink on iOS/Android, so cap the dialog
      to the visible viewport and keep its action rows scrollable. */
   const maxH = Math.max(180, Math.min(window.innerHeight * 0.9, viewportH - 16));
-  const onCancel = (e: React.SyntheticEvent) => { e.preventDefault(); onClose(); };
+  const onCancel = (e: React.SyntheticEvent) => { e.preventDefault(); requestClose(); };
 
   return (
     <>
-      <div className="fixed inset-0 z-40 bg-ink-950/80 backdrop-blur-sm" onClick={onClose} aria-hidden />
+      <div className="cf-backdrop fixed inset-0 z-40 bg-ink-950/80 backdrop-blur-sm" data-closing={closing} onClick={requestClose} aria-hidden />
       <dialog ref={ref} aria-labelledby={titleId} onCancel={onCancel}
-        className="fixed inset-0 m-auto p-0 w-[min(94vw,640px)] overflow-hidden rounded-xl border border-line bg-ink-900 text-paper shadow-panel z-50"
+        className="cf-dialog fixed inset-0 m-auto p-0 w-[min(94vw,640px)] overflow-hidden rounded-xl border border-line bg-ink-900 text-paper shadow-panel z-50"
+        data-closing={closing}
         style={{ maxHeight: maxH }}>
         <div className="flex flex-col" style={{ maxHeight: maxH }}>
           <div className="cf-dialog-head flex items-center justify-between gap-2 p-4 border-b border-line bg-ink-900 z-10 shrink-0">
             <h2 id={titleId} className="font-display text-lg font-semibold truncate">{title}</h2>
-            <button className="icon-btn shrink-0" aria-label={`Close ${title}`} onClick={onClose}><X size={18} /></button>
+            <button className="icon-btn shrink-0" aria-label={`Close ${title}`} onClick={requestClose}><X size={18} /></button>
           </div>
           {/* The body owns the scroll: headers and action rows stay reachable on
               short phone viewports instead of the dialog clipping its own footer. */}

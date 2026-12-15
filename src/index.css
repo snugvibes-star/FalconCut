@@ -12,6 +12,13 @@
   --accent: 76 154 255;
   --accent-dim: 47 124 216;
   --accent-dark: 23 58 94;
+  /* One motion vocabulary for every interaction: short, decelerating,
+     interruptible. Keep durations under 300ms so the UI never feels slow. */
+  --cf-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --cf-ease-spring: cubic-bezier(0.34, 1.4, 0.64, 1);
+  --cf-fast: 120ms;
+  --cf-base: 180ms;
+  --cf-slow: 260ms;
 }
 
 html, body, #root {
@@ -93,7 +100,7 @@ textarea:focus-visible, [role='button']:focus-visible {
 ::selection { background: rgb(var(--accent) / 0.35); color: #fff; }
 
 @keyframes fade-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
-.animate-fade-in { animation: fade-in 0.16s ease-out; }
+.animate-fade-in { animation: fade-in var(--cf-base) var(--cf-ease-out); }
 
 @keyframes pulse-dot { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
 .animate-pulse-dot { animation: pulse-dot 1.4s ease-in-out infinite; }
@@ -512,4 +519,89 @@ textarea:focus-visible, [role='button']:focus-visible {
   .cf-color-scopes { height: 56px !important; }
   .cf-color-filmstrip { height: 44px !important; }
   .cf-color-panel { max-height: 30% !important; }
+}
+
+/* ---------- Interaction motion ----------
+   Short, decelerating transitions on the properties that actually change.
+   transform/opacity stay on the compositor; colours are cheap. No
+   `transition: all`, and every animation is interruptible (CSS transitions,
+   not keyframes) except one-shot entrances. */
+
+.btn, .btn-ghost, .btn-solid, .btn-signal, .btn-mind, .btn-danger,
+.chip, .cf-menu-item, .cf-segmented button {
+  transition-property: transform, background-color, border-color, color, box-shadow, opacity;
+  transition-duration: var(--cf-base);
+  transition-timing-function: var(--cf-ease-out);
+}
+.icon-btn {
+  transition-property: transform, background-color, color, opacity;
+  transition-duration: var(--cf-base);
+  transition-timing-function: var(--cf-ease-out);
+}
+/* Tactile press: fast down, springy release (the release uses the base
+   duration because the :active rule stops matching). */
+.btn:active:not(:disabled), .chip:active:not(:disabled),
+.cf-segmented button:active, .cf-menu-item:active {
+  transform: scale(0.97);
+  transition-duration: 80ms;
+}
+.icon-btn:active:not(:disabled) { transform: scale(0.92); transition-duration: 80ms; }
+
+/* Slider thumbs grow under the finger instead of jumping. */
+input[type='range']::-webkit-slider-thumb { transition: transform var(--cf-fast) var(--cf-ease-out); }
+input[type='range']:active::-webkit-slider-thumb { transform: scale(1.25); }
+input[type='range']::-moz-range-thumb { transition: transform var(--cf-fast) var(--cf-ease-out); }
+input[type='range']:active::-moz-range-thumb { transform: scale(1.25); }
+
+/* Dialog and toast entrances: small rise + fade, never a big slide. */
+.cf-dialog { animation: cf-dialog-in var(--cf-slow) var(--cf-ease-out); }
+.cf-backdrop { animation: cf-fade-in var(--cf-base) ease-out; }
+@keyframes cf-dialog-in {
+  from { opacity: 0; transform: translateY(10px) scale(0.985); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes cf-fade-in { from { opacity: 0; } to { opacity: 1; } }
+/* Exit is shorter and quieter than the entrance. */
+.cf-dialog[data-closing='true'] { animation: cf-dialog-out 150ms ease-in forwards; }
+.cf-backdrop[data-closing='true'] { animation: cf-fade-out 150ms ease-in forwards; }
+@keyframes cf-dialog-out { to { opacity: 0; transform: translateY(6px) scale(0.99); } }
+@keyframes cf-fade-out { to { opacity: 0; } }
+
+.cf-toast { animation: cf-toast-in var(--cf-slow) var(--cf-ease-spring); }
+@keyframes cf-toast-in {
+  from { opacity: 0; transform: translateY(12px) scale(0.97); }
+  to { opacity: 1; transform: none; }
+}
+
+/* Mobile drawers slide over the workspace instead of popping in. Transform
+   only, so the slide stays on the compositor. */
+.cf-drawer-left { animation: cf-drawer-from-left var(--cf-slow) var(--cf-ease-out); }
+.cf-drawer-right { animation: cf-drawer-from-right var(--cf-slow) var(--cf-ease-out); }
+@keyframes cf-drawer-from-left {
+  from { opacity: 0.5; transform: translate3d(-100%, 0, 0); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes cf-drawer-from-right {
+  from { opacity: 0.5; transform: translate3d(100%, 0, 0); }
+  to { opacity: 1; transform: none; }
+}
+
+/* Panels and rails: keep wheel/touch scroll inside the surface (no page
+   rubber-banding behind a drawer) and native momentum on touch. */
+.cf-hscroll, .cf-thin-scroll, .cf-chip-rail, .cf-menu, .cf-dialog-body, .cf-drawer-body {
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+h1, h2, h3 { text-wrap: balance; }
+
+/* One global reduced-motion contract: nothing moves, everything still
+   changes state instantly. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

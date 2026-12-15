@@ -17,7 +17,7 @@ export function Toasts() {
       {toasts.map((toast) => {
         const { label, color, Icon } = APPEARANCE[toast.kind];
         return (
-          <div key={toast.id} className="panel pointer-events-auto flex items-start gap-2.5 bg-ink-850 p-3 shadow-panel">
+          <div key={toast.id} className="cf-toast panel pointer-events-auto flex items-start gap-2.5 bg-ink-850 p-3 shadow-panel">
             <Icon size={17} className={`mt-0.5 shrink-0 ${color}`} aria-hidden="true" />
             <div className="min-w-0 flex-1">
               <p className={`mb-0.5 text-[10px] font-semibold uppercase tracking-wide ${color}`}>{label}</p>
