@@ -9,7 +9,7 @@ import { Muxer as WebmMuxer, StreamTarget as WebmStreamTarget } from 'webm-muxer
 import { projectDuration, type Project } from '../engine/types';
 import { renderFrame } from '../engine/render';
 import { collectFrameRequests, ExportFrameResolver, prepareExportFonts } from './frames';
-import { mixProjectAudio } from './artifacts';
+import { mixProjectAudio, type AudioBufferLookup } from './artifacts';
 import { checkAbort, type BlobLoader } from './lifecycle';
 
 export type ExportQuality = 'draft' | 'standard' | 'high';
@@ -23,6 +23,8 @@ export interface VideoExportOptions {
   bitrate?: number;
   /** 'realtime' trades a little efficiency for noticeably faster encoding. */
   latencyMode?: 'quality' | 'realtime';
+  /** Reuse the preview's already-decoded audio buffers when available. */
+  getAudioBuffer?: AudioBufferLookup;
 }
 export interface VideoExportProgress {
   stage: 'prepare' | 'video' | 'audio' | 'finalize';
@@ -126,7 +128,7 @@ export async function exportVideo(
   if (plan.audioCodec) {
     // Never downgrade to a silent video behind the user's back: if the mix
     // fails (missing source, undecodable audio, >30 min), fail loudly instead.
-    try { audio = await mixProjectAudio(project, loadBlob); }
+    try { audio = await mixProjectAudio(project, loadBlob, opts.getAudioBuffer); }
     catch (e) { throw new Error(`Audio mix failed — export stopped to avoid a silent video. ${e instanceof Error ? e.message : String(e)}`); }
   }
   const hasAudio = !!audio && !!plan.muxAudioCodec;

@@ -215,7 +215,14 @@ function drawMediaLayer(p: Project, clip: Clip, t: number, ctx: Ctx2D, resolver:
     else fx.lut = undefined;
   }
   highQualityResample(outCtx);
-  if (useScratch || fx.filter) {
+  // A pure CSS-filter grade needs no pixel pass: applying the filter to the
+  // single layer draw is the same picture as round-tripping through the
+  // scratch canvas (which cost an extra full-layer draw and resample).
+  if (fx.filter && !fx.needsPixels && supportsFilter(outCtx)) {
+    outCtx.filter = fx.filter;
+    outCtx.drawImage(source, sx, sy, cw, ch, visL, visT, visW, visH);
+    outCtx.filter = 'none';
+  } else if (useScratch || fx.filter) {
     // Use the actual destination canvas: an upscaled export renders into a
     // larger canvas than p.settings, and the scratch must not become the
     // bottleneck there either.

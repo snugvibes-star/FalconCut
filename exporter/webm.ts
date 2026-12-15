@@ -15,7 +15,7 @@
  */
 import { projectDuration, type Project } from '../engine/types';
 import { renderFrame } from '../engine/render';
-import { mixProjectAudio } from './artifacts';
+import { mixProjectAudio, type AudioBufferLookup } from './artifacts';
 import type { BlobLoader } from './lifecycle';
 
 const MAX_DURATION = 300; // seconds — bound memory / real-time cost
@@ -52,7 +52,8 @@ export async function projectWebM(
   project: Project,
   loadBlob: BlobLoader,
   onProgress?: (pct: number) => void,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  getBuffer?: AudioBufferLookup,
 ): Promise<Blob> {
   const duration = projectDuration(project);
   if (duration <= 0) throw new Error('Add clips to the timeline before exporting video.');
@@ -60,7 +61,7 @@ export async function projectWebM(
   const { width, height, fps = 30 } = project.settings;
 
   // Mixed audio (volume, fades, enabled effects). Silence if no audio clips.
-  const audioBuffer = await mixProjectAudio(project, loadBlob);
+  const audioBuffer = await mixProjectAudio(project, loadBlob, getBuffer);
 
   // Load each source video once. Without this the elements have no src and
   // every exported frame is just the background colour.

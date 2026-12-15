@@ -101,7 +101,7 @@ export function ExportDialog() {
     abortRef.current = ctrl;
     try {
       if (support?.supported) {
-        const r = await exportVideo(project, getBlob, { quality, scale, includeAudio, ...(bitrateMbps ? { bitrate: bitrateMbps * 1_000_000 } : {}) }, (p) => {
+        const r = await exportVideo(project, getBlob, { quality, scale, includeAudio, ...(bitrateMbps ? { bitrate: bitrateMbps * 1_000_000 } : {}), getAudioBuffer: (mediaId, trackId) => useStore.getState().pool.getBuffer(mediaId, trackId) }, (p) => {
           const label = { prepare: 'Preparing fonts & audio', video: `Rendering frame ${p.frame}/${p.totalFrames}`, audio: 'Encoding audio', finalize: 'Muxing container' }[p.stage];
           setProg({ pct: p.pct, label });
         }, ctrl.signal);
@@ -123,7 +123,7 @@ export function ExportDialog() {
         setDone(`${r.container.toUpperCase()} · ${r.width}×${r.height} · ${r.frames} frames${r.hasAudio ? ' · audio' : ' · silent'} · ${(r.blob.size / 1e6).toFixed(1)} MB${check.ok ? ' · verified' : ' · unverified'}`);
         setDoneKind('video');
       } else {
-        const blob = await projectWebM(project, getBlob, (pct) => setProg({ pct, label: `Recording in real time · ${Math.round(pct * 100)}%` }), ctrl.signal);
+        const blob = await projectWebM(project, getBlob, (pct) => setProg({ pct, label: `Recording in real time · ${Math.round(pct * 100)}%` }), ctrl.signal, (mediaId, trackId) => useStore.getState().pool.getBuffer(mediaId, trackId));
         const check = await validateVideoBlob(blob, project, { width: project.settings.width, height: project.settings.height }, ctrl.signal);
         if (!check.ok) {
           const proceed = window.confirm(

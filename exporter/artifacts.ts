@@ -67,10 +67,15 @@ export function projectVTT(project: Project): string {
   return `WEBVTT\n\n${cues.map((c) => `${t(c.start)} --> ${t(c.end)}\n${c.text}`).join('\n\n')}\n`;
 }
 
+/** Optional source of already-decoded audio (the preview MediaPool). Export
+ *  and preview decode the same files; reusing the pool's buffers avoids a
+ *  second full decode of every source on each export. */
+export type AudioBufferLookup = (mediaId: string, trackId?: number) => AudioBuffer | undefined;
+
 /** Decode each audible source once, including explicitly chosen MP4 tracks.
  * Shared by the in-memory mix and the streaming WAV exporter so both render
  * exactly the same audio graph. */
-async function decodeProjectAudio(project: Project, loadBlob: BlobLoader, signal?: AbortSignal): Promise<Map<string, AudioBuffer>> {
+async function decodeProjectAudio(project: Project, loadBlob: BlobLoader, signal?: AbortSignal, getBuffer?: AudioBufferLookup): Promise<Map<string, AudioBuffer>> {
   // Source audio is decoded once into a small context; each timeline window is
   // then rendered independently. This removes the old 5-minute hard cap that
   // silently produced video with NO audio because video.ts swallowed the error.
@@ -91,15 +96,28 @@ async function decodeProjectAudio(project: Project, loadBlob: BlobLoader, signal
     checkAbort(signal);
     if (!ids.has(asset.id)) continue;
     if (asset.type === 'generator' || !asset.blobKey) continue;
-    const blob = await loadBlob(asset.blobKey);
-    if (!blob) throw new Error(`Missing source audio: ${asset.name}. Reimport the file.`);
-    try { buffers.set(asset.id, await decoder.decodeAudioData(await blob.arrayBuffer())); }
-    catch { /* no decodable audio in this container — fine for images/silent video */ }
+    let blob: Blob | null = null;
+    const blobOnce = async (): Promise<Blob> => {
+      if (!blob) {
+        const next = await loadBlob(asset.blobKey!);
+        if (!next) throw new Error(`Missing source audio: ${asset.name}. Reimport the file.`);
+        blob = next;
+      }
+      return blob;
+    };
+    const cached = getBuffer?.(asset.id);
+    if (cached) buffers.set(asset.id, cached);
+    else {
+      try { buffers.set(asset.id, await decoder.decodeAudioData(await (await blobOnce()).arrayBuffer())); }
+      catch { /* no decodable audio in this container — fine for images/silent video */ }
+    }
     for (const trackId of chosenTracks.get(asset.id) ?? []) {
       const key = audioBufferKey(asset.id, trackId);
       if (buffers.has(key)) continue;
+      const cachedTrack = getBuffer?.(asset.id, trackId);
+      if (cachedTrack) { buffers.set(key, cachedTrack); continue; }
       try {
-        buffers.set(key, await decodeMp4AudioTrack(blob, trackId));
+        buffers.set(key, await decodeMp4AudioTrack(await blobOnce(), trackId));
       } catch (e) {
         // Fail loudly instead of exporting the wrong language silently.
         throw new Error(`Selected audio track ${trackId} of "${asset.name}" could not be decoded: ${e instanceof Error ? e.message : String(e)}`);
@@ -109,13 +127,13 @@ async function decodeProjectAudio(project: Project, loadBlob: BlobLoader, signal
   return buffers;
 }
 
-export async function mixProjectAudio(project: Project, loadBlob: BlobLoader): Promise<AudioBuffer> {
+export async function mixProjectAudio(project: Project, loadBlob: BlobLoader, getBuffer?: AudioBufferLookup): Promise<AudioBuffer> {
   const duration = projectDuration(project);
   if (duration <= 0) throw new Error('Add clips before exporting audio.');
   const sr = project.settings.sampleRate;
   if (duration > 1800) throw new Error('Audio export is limited to 30 minutes to bound browser memory. Split the project into parts.');
   const decoder = new OfflineAudioContext(1, 1, sr);
-  const buffers = await decodeProjectAudio(project, loadBlob);
+  const buffers = await decodeProjectAudio(project, loadBlob, undefined, getBuffer);
   const CHUNK = 120; // seconds per offline render
   const PREROLL = 2.5; // seconds of overlap so delay/compressor tails carry across chunks
   const rendered: { offset: number; buffer: AudioBuffer }[] = [];
