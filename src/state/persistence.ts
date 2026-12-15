@@ -106,6 +106,13 @@ export async function listProjects(): Promise<Project[]> {
   return all.reverse(); // most recently updated first
 }
 
+/** Newest project only. Boot used to clone every saved project just to pick
+ *  the first one; the cursor stops at the first record. */
+export async function latestProject(): Promise<Project | undefined> {
+  const cursor = await (await db()).transaction('projects', 'readonly').objectStore('projects').index('updatedAt').openCursor(null, 'prev');
+  return cursor?.value as Project | undefined;
+}
+
 /* ---------------- version snapshots ---------------- */
 
 const VERSIONS_DB_NAME = 'cutflow-versions';

@@ -9,7 +9,7 @@ import {
   History, MediaPool, createProject, diffProjects,
   projectDuration, uid, getMedia, applyActions, encodeWAV,
   probeIsoBmff, probeAudioTracks, languageName, audioBufferKey, LARGE_MEDIA_BYTES, LONG_MEDIA_SECONDS,
-  sourceTimeOf, buildTrackActions, templateFromGrey, matchTemplate, resolveMatch,
+  sourceTimeOf, buildTrackActions, templateFromGrey, matchTemplate, resolveMatch, releaseRenderCaches,
   type Project, type Action, type Clip, type MediaAsset, type Aspect, type ProjectDiff,
   type TrackSample, type TrackSeed,
 } from '../../engine';
@@ -24,7 +24,7 @@ import { analyzeMedia, mergeAnalysis, recomputeSilences, defaultAnalyzeOptions, 
 import { makeAIFn, saveAISettings, hasAI, resolveAISettings, getActiveAIProfileId, getAIProfile, saveAIProfile, isToolEnabled, type AISettings } from '../../ai/client';
 import { type Plan, type PlanStep } from '../../ai/planner';
 import { respond, undoIntent, type HistoryTurn } from '../../ai/agent';
-import { saveProject, loadProject, listProjects, putBlob, getBlob, deleteBlob, garbageCollectBlobs, saveVersion as persistVersion, loadVersions, deleteVersionRecord } from './persistence';
+import { saveProject, loadProject, latestProject, listProjects, putBlob, getBlob, deleteBlob, garbageCollectBlobs, saveVersion as persistVersion, loadVersions, deleteVersionRecord } from './persistence';
 import { useUI } from './ui';
 import { clearClipboard } from '../features/clipClipboard';
 
@@ -216,6 +216,21 @@ let lintTimer: ReturnType<typeof setTimeout> | null = null;
 let lintedAt = 0;
 const LINT_INTERVAL = 200;
 
+/** Blob GC reads every saved project to build its keep-set, so it must not run
+ *  on every autosave (800 ms) or overlap itself. Once a minute is plenty for
+ *  orphaned blobs. */
+let gcRunning = false;
+let lastGcAt = 0;
+const BLOB_GC_INTERVAL = 60_000;
+function scheduleBlobGc(extra: Project[]): void {
+  if (gcRunning || Date.now() - lastGcAt < BLOB_GC_INTERVAL) return;
+  gcRunning = true;
+  lastGcAt = Date.now();
+  void garbageCollectBlobs(extra)
+    .catch(() => {})
+    .finally(() => { gcRunning = false; });
+}
+
 function packOf(p: Project) {
   return effectivePack(getPack(p), p.rules);
 }
@@ -263,10 +278,10 @@ export const useStore = create<State>()((set, get) => {
             for (const m of snap.media) referenced.add(m.id);
           }
           for (const m of get().project.media) referenced.add(m.id);
-          void garbageCollectBlobs([
+          scheduleBlobGc([
             ...history.snapshots(),
             ...get().versions.map((v) => v.project),
-          ]).catch(() => {});
+          ]);
           // Decoded buffers are the dominant memory cost. Drop assets that no
           // current/history/version project references, with a grace period so
           // a just-registered derived asset (before its commit) is never lost.
@@ -385,8 +400,7 @@ export const useStore = create<State>()((set, get) => {
 
     async init() {
       try {
-        const projects = await listProjects();
-        const recent = projects[0];
+        const recent = await latestProject();
         if (recent) {
           history.reset(recent);
           // re-register media blobs from IndexedDB
@@ -421,6 +435,7 @@ export const useStore = create<State>()((set, get) => {
       }
       taskQueue.cancelAll();
       get().pool.dispose();
+      releaseRenderCaches();
       const fresh = new MediaPool();
       fresh.onFrameReady = () => set((s) => ({ frameTick: s.frameTick + 1 }));
       history.reset(createProject(name, aspect));
@@ -458,6 +473,7 @@ export const useStore = create<State>()((set, get) => {
           savedVersions = (await loadVersions(p.id)).map(({ projectId: _projectId, ...v }) => v);
         } catch { /* version store unavailable — keep working without it */ }
         get().pool.dispose();
+        releaseRenderCaches();
         history.reset(p);
         installed = true;
         set({ project: p, pool: fresh, selection: [], playhead: 0, playing: false, clockSource: 'paused',

@@ -502,9 +502,13 @@ describe('region crop / extraction', () => {
     const before = FakeOffscreen.all.map((o) => ({ o, w: o.width, h: o.height }));
     const out = new FakeOffscreen(p.settings.width * 2, p.settings.height * 2);
     renderFrame(p, 2, out.getContext() as any, null);
-    // drawW is 1920 in project space; at 2x export the scratch must be ~3840
-    // wide and ~3024 tall (the old code rasterized only 1920 px).
-    expect(before.some((x) => x.o !== out && x.o.width >= 3800 && x.o.height >= 2900 && (x.w !== x.o.width || x.h !== x.o.height))).toBe(true);
+    // The scratch must cover the VISIBLE part of the layer at the export
+    // canvas's scale: 2x project size here, not just project size (the old
+    // code rasterized 1920 px) and not the whole oversized layer either.
+    const resized = before.filter((x) => x.o !== out && x.o.width >= 3800 && x.o.height >= p.settings.height * 2 - 40 && (x.w !== x.o.width || x.h !== x.o.height));
+    expect(resized.length).toBeGreaterThan(0);
+    // The layer is much taller than the frame; rendering all of it was waste.
+    expect(resized[0].o.height).toBeLessThan(p.settings.height * 4);
   });
 
   it('contain fit keeps a cropped region proportional (no stretch)', () => {

@@ -4,8 +4,8 @@
  * mixProjectAudio graph, so what you see/hear is what you get. H.264/AAC into MP4
  * when the browser supports it, otherwise VP9/VP8 + Opus into WebM.
  */
-import { Muxer as Mp4Muxer, ArrayBufferTarget as Mp4Target } from 'mp4-muxer';
-import { Muxer as WebmMuxer, ArrayBufferTarget as WebmTarget } from 'webm-muxer';
+import { Muxer as Mp4Muxer, StreamTarget as Mp4StreamTarget } from 'mp4-muxer';
+import { Muxer as WebmMuxer, StreamTarget as WebmStreamTarget } from 'webm-muxer';
 import { projectDuration, type Project } from '../engine/types';
 import { renderFrame } from '../engine/render';
 import { collectFrameRequests, ExportFrameResolver, prepareExportFonts } from './frames';
@@ -141,10 +141,16 @@ export async function exportVideo(
   const fail = (e: Error) => { encError = e; };
 
   // Muxer + encoders ------------------------------------------------------
-  let mp4: Mp4Muxer<Mp4Target> | null = null;
-  let webm: WebmMuxer<WebmTarget> | null = null;
-  let mp4Target: Mp4Target | null = null;
-  let webmTarget: WebmTarget | null = null;
+  // Stream the container out as it is produced instead of growing one
+  // ArrayBuffer with the whole movie (a 10-minute 1080p export is ~420 MB,
+  // and the muxer's doubling growth briefly holds two copies). Each callback
+  // becomes a Blob part, which the browser can keep off the JS heap.
+  const parts: { position: number; blob: Blob }[] = [];
+  const onData = (data: Uint8Array, position: number) => {
+    parts.push({ position, blob: new Blob([data]) });
+  };
+  let mp4: Mp4Muxer<Mp4StreamTarget> | null = null;
+  let webm: WebmMuxer<WebmStreamTarget> | null = null;
   const addVideo = (chunk: EncodedVideoChunk, meta?: EncodedVideoChunkMetadata) => {
     if (mp4) mp4.addVideoChunk(chunk, meta);
     else if (webm) webm.addVideoChunk(chunk, meta);
@@ -155,17 +161,22 @@ export async function exportVideo(
   };
 
   if (plan.container === 'mp4') {
-    mp4Target = new Mp4Target();
     mp4 = new Mp4Muxer({
-      target: mp4Target,
+      target: new Mp4StreamTarget({ onData, chunked: true }),
       video: { codec: plan.muxVideoCodec as 'avc', width, height, frameRate: fps },
       ...(hasAudio ? { audio: { codec: plan.muxAudioCodec as 'aac', numberOfChannels: audio!.numberOfChannels, sampleRate: audio!.sampleRate } } : {}),
-      fastStart: 'in-memory',
+      // Reserve the metadata space up front so Fast Start survives streaming:
+      // the moov atom is written into the reservation at finalize time instead
+      // of forcing the muxer to keep every media chunk in memory. The counts
+      // are upper bounds (one chunk per encoded frame/audio block + margin).
+      fastStart: {
+        expectedVideoChunks: totalFrames + 4,
+        ...(hasAudio ? { expectedAudioChunks: Math.ceil(audio!.length / 4800) + 8 } : {}),
+      },
     });
   } else {
-    webmTarget = new WebmTarget();
     webm = new WebmMuxer({
-      target: webmTarget,
+      target: new WebmStreamTarget({ onData, chunked: true }),
       video: { codec: plan.muxVideoCodec, width, height, frameRate: fps },
       ...(hasAudio ? { audio: { codec: plan.muxAudioCodec!, numberOfChannels: audio!.numberOfChannels, sampleRate: audio!.sampleRate } } : {}),
     });
@@ -257,11 +268,13 @@ export async function exportVideo(
     onProgress({ stage: 'finalize', pct: 0.97, frame: totalFrames, totalFrames });
     if (mp4) mp4.finalize();
     if (webm) webm.finalize();
-    const buffer = mp4 ? mp4Target!.buffer : webmTarget!.buffer;
+    // The Fast Start reservation is filled at the end, so the metadata chunk
+    // arrives after the media: order the parts by their file position.
+    parts.sort((a, b) => a.position - b.position);
     const mime = plan.container === 'mp4' ? 'video/mp4' : 'video/webm';
     onProgress({ stage: 'finalize', pct: 1, frame: totalFrames, totalFrames });
     return {
-      blob: new Blob([buffer], { type: mime }),
+      blob: new Blob(parts.map((p) => p.blob), { type: mime }),
       container: plan.container, videoCodec: plan.videoCodec,
       hasAudio, frames: totalFrames, width, height,
     };

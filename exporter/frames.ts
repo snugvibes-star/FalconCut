@@ -41,10 +41,16 @@ const MAX_VIDEO_SOURCES = 8;
 /** Private decoders never seek preview elements. Browser seeking is NOT a frame-exact demuxer. */
 export class ExportFrameResolver implements MediaResolver {
   private frames = new Map<string, ImageBitmap>();
+  /** Decoded stills, reused for the whole export: an image never changes, and
+   *  re-reading it from IndexedDB + re-decoding it for every frame dominated
+   *  long static-image exports. */
+  private images = new Map<string, ImageBitmap>();
   private videos = new Map<string, VideoSource>();
   constructor(private project: Project, private loadBlob: BlobLoader, private signal?: AbortSignal) {}
 
-  frame(id: string, time: number): CanvasImageSource | null { return this.frames.get(frameKey(id, time)) ?? null; }
+  frame(id: string, time: number): CanvasImageSource | null {
+    return this.frames.get(frameKey(id, time)) ?? this.images.get(id) ?? null;
+  }
   size(id: string) { const a = getMedia(this.project, id); return a ? { width: a.width, height: a.height } : null; }
 
   private closeVideo(id: string) {
@@ -80,31 +86,36 @@ export class ExportFrameResolver implements MediaResolver {
         if (!asset || (asset.type !== 'image' && asset.type !== 'video')) throw new Error(`Missing visual source: ${mediaId}.`);
         const estimated = asset.width * asset.height * 4;
         if (bytes + estimated > MAX_FRAME_BYTES) throw new Error('Source frames exceed the 256 MiB export memory limit. Resize your source media.');
-        let bitmap: ImageBitmap;
         if (asset.type === 'image') {
-          const blob = asset.blobKey ? await abortable(this.loadBlob(asset.blobKey), this.signal) : undefined;
-          if (!blob) throw new Error(`Missing source image: ${asset.name}. Reimport it.`);
-          bitmap = await abortable(createImageBitmap(blob), this.signal, (b) => b.close());
-        } else {
-          let video = this.videos.get(mediaId);
-          if (!video) {
+          let bitmap = this.images.get(mediaId);
+          if (!bitmap) {
             const blob = asset.blobKey ? await abortable(this.loadBlob(asset.blobKey), this.signal) : undefined;
-            if (!blob) throw new Error(`Missing source video: ${asset.name}. Reimport it.`);
-            if (this.videos.size >= MAX_VIDEO_SOURCES) this.closeVideo(this.videos.keys().next().value!);
-            const el = document.createElement('video');
-            video = { el, url: URL.createObjectURL(blob) };
-            this.videos.set(mediaId, video);
-            el.muted = true; el.playsInline = true; el.preload = 'auto';
-            await this.wait(el, 'loadeddata', () => { el.src = video!.url; }, asset.name);
+            if (!blob) throw new Error(`Missing source image: ${asset.name}. Reimport it.`);
+            bitmap = await abortable(createImageBitmap(blob), this.signal, (b) => b.close());
+            this.images.set(mediaId, bitmap);
           }
-          // LRU: keep only eight decoder elements. Frames already captured remain immutable.
-          this.videos.delete(mediaId); this.videos.set(mediaId, video);
-          const el = video.el;
-          if (!Number.isFinite(sourceTime) || !Number.isFinite(el.duration) || el.duration <= 0) throw new Error(`Invalid source time/duration: ${asset.name}.`);
-          const target = Math.max(0, Math.min(sourceTime, Math.max(0, el.duration - 0.001)));
-          if (Math.abs(el.currentTime - target) > 0.000001) await this.wait(el, 'seeked', () => { el.currentTime = target; }, asset.name);
-          bitmap = await abortable(createImageBitmap(el), this.signal, (b) => b.close());
+          bytes += bitmap.width * bitmap.height * 4;
+          if (bytes > MAX_FRAME_BYTES) throw new Error('Source frames exceed the 256 MiB export memory limit.');
+          continue;
         }
+        let video = this.videos.get(mediaId);
+        if (!video) {
+          const blob = asset.blobKey ? await abortable(this.loadBlob(asset.blobKey), this.signal) : undefined;
+          if (!blob) throw new Error(`Missing source video: ${asset.name}. Reimport it.`);
+          if (this.videos.size >= MAX_VIDEO_SOURCES) this.closeVideo(this.videos.keys().next().value!);
+          const el = document.createElement('video');
+          video = { el, url: URL.createObjectURL(blob) };
+          this.videos.set(mediaId, video);
+          el.muted = true; el.playsInline = true; el.preload = 'auto';
+          await this.wait(el, 'loadeddata', () => { el.src = video!.url; }, asset.name);
+        }
+        // LRU: keep only eight decoder elements. Frames already captured remain immutable.
+        this.videos.delete(mediaId); this.videos.set(mediaId, video);
+        const el = video.el;
+        if (!Number.isFinite(sourceTime) || !Number.isFinite(el.duration) || el.duration <= 0) throw new Error(`Invalid source time/duration: ${asset.name}.`);
+        const target = Math.max(0, Math.min(sourceTime, Math.max(0, el.duration - 0.001)));
+        if (Math.abs(el.currentTime - target) > 0.000001) await this.wait(el, 'seeked', () => { el.currentTime = target; }, asset.name);
+        const bitmap = await abortable(createImageBitmap(el), this.signal, (b) => b.close());
         bytes += bitmap.width * bitmap.height * 4;
         if (bytes > MAX_FRAME_BYTES) { bitmap.close(); throw new Error('Source frames exceed the 256 MiB export memory limit.'); }
         this.frames.set(frameKey(mediaId, sourceTime), bitmap);
@@ -113,5 +124,10 @@ export class ExportFrameResolver implements MediaResolver {
   }
 
   releaseFrames() { for (const frame of this.frames.values()) frame.close(); this.frames.clear(); }
-  dispose() { this.releaseFrames(); for (const id of [...this.videos.keys()]) this.closeVideo(id); }
+  dispose() {
+    this.releaseFrames();
+    for (const image of this.images.values()) image.close();
+    this.images.clear();
+    for (const id of [...this.videos.keys()]) this.closeVideo(id);
+  }
 }

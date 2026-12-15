@@ -157,6 +157,27 @@ function drawMediaLayer(p: Project, clip: Clip, t: number, ctx: Ctx2D, resolver:
   const drawW = rect.drawW * tr.scale * (o.extraScale ?? 1);
   const drawH = rect.drawH * tr.scale * (o.extraScale ?? 1);
 
+  // Only the part of the layer that intersects the frame can reach the output.
+  // A cover-fitted landscape source in a portrait project (or any zoomed
+  // layer) used to push the WHOLE layer through the effect scratch: for
+  // 1080x1920 that was 3413x1920 = 6.5 MP of grades, readbacks and resampling
+  // for 2.1 MP of visible picture. With rotation/skew the intersection is a
+  // quad, so the full layer is kept there.
+  let visL = -drawW / 2, visT = -drawH / 2, visW = drawW, visH = drawH;
+  if (Math.abs(tr.rotation + (o.extraRotation ?? 0)) < 0.01 && Math.abs(tr.skewX) < 0.01 && Math.abs(tr.skewY) < 0.01) {
+    const cx = W / 2 + tr.x + (o.dx ?? 0);
+    const cy = H / 2 + tr.y;
+    let l = Math.max(-drawW / 2, -cx), rr = Math.min(drawW / 2, W - cx);
+    let tp = Math.max(-drawH / 2, -cy), bb = Math.min(drawH / 2, H - cy);
+    if (o.clipRect) {
+      const [rx, ry, rw0, rh0] = o.clipRect;
+      l = Math.max(l, rx - cx); rr = Math.min(rr, rx + rw0 - cx);
+      tp = Math.max(tp, ry - cy); bb = Math.min(bb, ry + rh0 - cy);
+    }
+    if (rr - l <= 0.5 || bb - tp <= 0.5) return;
+    visL = l; visT = tp; visW = rr - l; visH = bb - tp;
+  }
+
   const fx = resolveEffects(clip, localT, supportsFilter(ctx));
   const mask = resolvedMask(clip, localT);
   const useMask = !!mask && mask.shape !== 'none' && (
@@ -202,21 +223,27 @@ function drawMediaLayer(p: Project, clip: Clip, t: number, ctx: Ctx2D, resolver:
     const capW = scratchCap(ctx.canvas.width, ctx.canvas.height);
     // drawW/drawH are in project coordinates; rasterize the scratch at the
     // destination canvas's scale so an upscaled export never stretches a
-    // project-resolution intermediate.
-    const rw = Math.max(2, Math.min(Math.round(drawW * outScale), capW));
-    const rh = Math.max(2, Math.round((rw * drawH) / Math.max(1, drawW)));
+    // project-resolution intermediate. Only the visible intersection is
+    // rasterized, so the scratch is never bigger than the output canvas.
+    const rw = Math.max(2, Math.min(Math.round(visW * outScale), capW));
+    const rh = Math.max(2, Math.round((rw * visH) / Math.max(1, visW)));
     const { canvas: fc, ctx: fctx } = getFx(rw, rh);
     fctx.save();
     fctx.setTransform(1, 0, 0, 1, 0, 0);
     fctx.clearRect(0, 0, rw, rh);
     highQualityResample(fctx);
     fctx.filter = supportsFilter(ctx) ? fx.filter || 'none' : 'none';
-    fctx.drawImage(source, sx, sy, cw, ch, 0, 0, rw, rh);
+    // Source rectangle of just the visible part, in source pixels.
+    const srcX = sx + ((visL + drawW / 2) / Math.max(1, drawW)) * cw;
+    const srcY = sy + ((visT + drawH / 2) / Math.max(1, drawH)) * ch;
+    const srcW = cw * (visW / Math.max(1, drawW));
+    const srcH = ch * (visH / Math.max(1, drawH));
+    fctx.drawImage(source, srcX, srcY, srcW, srcH, 0, 0, rw, rh);
     fctx.filter = 'none';
     fctx.restore();
     if (fx.needsPixels) applyPixelOpsFast(fc, fx, supportsFilter(ctx));
     highQualityResample(outCtx);
-    outCtx.drawImage(fc, -drawW / 2, -drawH / 2, drawW, drawH);
+    outCtx.drawImage(fc, visL, visT, visW, visH);
   } else {
     outCtx.drawImage(source, sx, sy, cw, ch, -drawW / 2, -drawH / 2, drawW, drawH);
   }
@@ -256,16 +283,30 @@ function drawMediaLayer(p: Project, clip: Clip, t: number, ctx: Ctx2D, resolver:
 }
 
 export function prevClipOnTrack(p: Project, clip: Clip): Clip | undefined {
-  return p.clips
-    .filter((c) => c.trackId === clip.trackId && c.kind === 'media' && c.id !== clip.id && c.start + c.duration <= clip.start + 0.06 && c.start + c.duration > clip.start - 0.5)
-    .sort((a, b) => b.start + b.duration - (a.start + a.duration))[0];
+  // Single pass with no intermediate array: this runs per transitioned clip
+  // per frame.
+  let best: Clip | undefined;
+  let bestEnd = -Infinity;
+  const lo = clip.start - 0.5, hi = clip.start + 0.06;
+  for (const c of p.clips) {
+    if (c.trackId !== clip.trackId || c.kind !== 'media' || c.id === clip.id) continue;
+    const end = c.start + c.duration;
+    if (end > hi || end <= lo) continue;
+    if (end > bestEnd) { bestEnd = end; best = c; }
+  }
+  return best;
 }
 
 export function nextClipOnTrack(p: Project, clip: Clip): Clip | undefined {
-  return p.clips
-    .filter((c) => c.trackId === clip.trackId && c.kind === 'media' && c.id !== clip.id
-      && c.start >= clip.start + clip.duration - 0.06 && c.start < clip.start + clip.duration + 0.5)
-    .sort((a, b) => a.start - b.start)[0];
+  let best: Clip | undefined;
+  let bestStart = Infinity;
+  const lo = clip.start + clip.duration - 0.06, hi = clip.start + clip.duration + 0.5;
+  for (const c of p.clips) {
+    if (c.trackId !== clip.trackId || c.kind !== 'media' || c.id === clip.id) continue;
+    if (c.start < lo || c.start >= hi) continue;
+    if (c.start < bestStart) { bestStart = c.start; best = c; }
+  }
+  return best;
 }
 
 export type BlendTransitionType =
@@ -489,24 +530,30 @@ function applyAdjustmentLayers(p: Project, t: number, ctx: Ctx2D) {
 
 /* ---------------- Drawing clips (vector overlay layers) ---------------- */
 
-const drawCache = new Map<string, { key: string; canvas: HTMLCanvasElement | OffscreenCanvas; bounds: Bounds }>();
+const drawCache = new Map<string, { key: string; strokes: NonNullable<Clip['drawing']>['strokes']; canvas: HTMLCanvasElement | OffscreenCanvas; bounds: Bounds }>();
 
 /** Rasterize a drawing clip's strokes onto a transparent bbox-sized layer,
  * cached by stroke data (invalidated automatically when the JSON changes). */
 function getDrawingLayer(clip: Clip, clipKey: string): { canvas: HTMLCanvasElement | OffscreenCanvas; bounds: Bounds } | null {
   if (!clip.drawing || !clip.drawing.strokes.length) return null;
+  const hit = drawCache.get(clipKey);
+  // Edits replace the strokes array (set_drawing), so an unchanged reference
+  // means unchanged pixels: skip the O(points) bounds walk and JSON string.
+  if (hit && hit.strokes === clip.drawing.strokes) return { canvas: hit.canvas, bounds: hit.bounds };
   const bounds0 = strokeBounds(clip.drawing.strokes);
   if (!bounds0) return null;
   const minX = Math.floor(bounds0.minX), minY = Math.floor(bounds0.minY);
   const bounds: Bounds = { minX, minY, maxX: Math.ceil(bounds0.maxX), maxY: Math.ceil(bounds0.maxY) };
   const key = JSON.stringify(clip.drawing.strokes);
-  const hit = drawCache.get(clipKey);
-  if (hit && hit.key === key) return { canvas: hit.canvas, bounds };
+  if (hit && hit.key === key) {
+    hit.strokes = clip.drawing.strokes;
+    return { canvas: hit.canvas, bounds };
+  }
   const { w, h } = boundsSize(bounds);
   const canvas = makeCanvas(w, h);
   const c = canvas.getContext('2d') as Ctx2D;
   drawStrokes(c, clip.drawing.strokes, -minX, -minY);
-  drawCache.set(clipKey, { key, canvas, bounds });
+  drawCache.set(clipKey, { key, strokes: clip.drawing.strokes, canvas, bounds });
   return { canvas, bounds };
 }
 
@@ -698,4 +745,14 @@ export function drawThirdsGrid(ctx: Ctx2D, p: Project) {
 export function clearGenCache(mediaId?: string) {
   if (mediaId) genCanvases.delete(mediaId);
   else genCanvases.clear();
+}
+
+/** Drop every per-document render cache when switching projects: generator
+ *  canvases, drawing rasters and the effect/mask scratch buffers can hold tens
+ *  of MB after a 4K session and nothing in a new project can reuse them. */
+export function releaseRenderCaches(): void {
+  clearGenCache();
+  clearDrawingCache();
+  if (fxCanvas) { fxCanvas.width = 1; fxCanvas.height = 1; }
+  if (maskCanvas) { maskCanvas.width = 1; maskCanvas.height = 1; }
 }

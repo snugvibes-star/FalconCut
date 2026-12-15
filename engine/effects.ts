@@ -69,6 +69,40 @@ export function serializeCurvePoints(points: { x: number; y: number }[]): string
   return points.map((p) => `${Math.round(p.x)},${Math.round(p.y)}`).join(';');
 }
 
+type CurveSet = [Uint8Array, Uint8Array, Uint8Array];
+/** Per-effect curve tables, keyed by the raw control-point strings. Curve
+ *  params are not keyframed, so a hit means the exact same table as last frame
+ *  (and the same array identity for the GL texture upload check). */
+const curveCache = new Map<string, CurveSet | null>();
+const CURVE_CACHE_MAX = 64;
+
+function ownCurves(params: Record<string, unknown>): CurveSet | null {
+  const raw = [params.curve, params.curve_r, params.curve_g, params.curve_b]
+    .map((v) => (typeof v === 'string' ? v : ''));
+  const cacheKey = raw.join('|');
+  const cached = curveCache.get(cacheKey);
+  if (cached !== undefined) return cached;
+  const master = parseCurvePoints(raw[0]);
+  const chans = raw.slice(1).map((s) => parseCurvePoints(s));
+  let built: CurveSet | null = null;
+  if (master || chans.some(Boolean)) {
+    const base = curveLut(master);
+    built = [0, 1, 2].map((i) => {
+      const lut = new Uint8Array(256);
+      const own = curveLut(chans[i]);
+      for (let v = 0; v < 256; v++) {
+        let x = base ? base[v] : v;
+        if (own) x = own[x];
+        lut[v] = x;
+      }
+      return lut;
+    }) as CurveSet;
+  }
+  if (curveCache.size >= CURVE_CACHE_MAX) curveCache.clear();
+  curveCache.set(cacheKey, built);
+  return built;
+}
+
 const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
 
 export function resolveEffects(clip: Clip, localT: number, filterSupported: boolean): ResolvedEffects {
@@ -77,6 +111,9 @@ export function resolveEffects(clip: Clip, localT: number, filterSupported: bool
     grayscale: 0, sepia: 0, hue: 0, blur: 0, sharpen: 0, vignette: 0, negate: 0, normalize: 0,
     pixelate: 0, noise: 0, rgbSplit: 0, glow: 0, needsPixels: false,
   };
+  // Nothing to resolve: skip keyframe grouping entirely. Most clips have no
+  // effects, and this runs for every layer of every frame.
+  if (!clip.effects.length) return r;
   const byPath = keyframesByPath(clip.keyframes);
   const val = (e: Effect, key: string, def: number) => {
     const kfs = byPath.get(`effects.${e.id}.${key}`);
@@ -119,22 +156,20 @@ export function resolveEffects(clip: Clip, localT: number, filterSupported: bool
         }
         if (bands.length) { r.hsl = [...(r.hsl ?? []), ...bands]; r.needsPixels = true; }
         // RGB tonal curves. A master curve is composed with per-channel ones.
-        const master = parseCurvePoints(e.params.curve);
-        const chans = [parseCurvePoints(e.params.curve_r), parseCurvePoints(e.params.curve_g), parseCurvePoints(e.params.curve_b)];
-        if (master || chans.some(Boolean)) {
-          const base = curveLut(master);
+        const own = ownCurves(e.params);
+        if (own) {
           const prevCurves = r.curves;
-          r.curves = [0, 1, 2].map((i) => {
-            const lut = new Uint8Array(256);
-            const own = curveLut(chans[i]);
-            for (let v = 0; v < 256; v++) {
-              let x = base ? base[v] : v;
-              if (own) x = own[x];
-              if (prevCurves) x = prevCurves[i][x];
-              lut[v] = x;
-            }
-            return lut;
-          }) as [Uint8Array, Uint8Array, Uint8Array];
+          if (!prevCurves) {
+            // Cached arrays keep their identity across frames, so the GL
+            // curve texture is uploaded once instead of every frame.
+            r.curves = own;
+          } else {
+            r.curves = [0, 1, 2].map((i) => {
+              const lut = new Uint8Array(256);
+              for (let v = 0; v < 256; v++) lut[v] = prevCurves[i][own[i][v]];
+              return lut;
+            }) as [Uint8Array, Uint8Array, Uint8Array];
+          }
           r.needsPixels = true;
         }
         break;
