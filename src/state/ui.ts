@@ -11,7 +11,7 @@ export type Workspace = 'edit' | 'color' | 'audio';
  * clip, or insert and ripple later clips forward. */
 export type EditMode = 'snap' | 'overwrite' | 'insert';
 
-export interface Toast { id: string; text: string; kind: 'info' | 'success' | 'error'; }
+export interface Toast { id: string; text: string; kind: 'info' | 'success' | 'warning' | 'error'; }
 
 /** Active preview tool: 'select' manipulates overlays, 'crop' opens the
  * non-destructive source-frame crop workspace, anything else draws. */
@@ -223,9 +223,9 @@ export const useUI = create<UIState>((set, get) => ({
     const id = uid('toast');
     // Errors are the one message a user must not miss: keep more of them and
     // leave them on screen long enough to read (3.2 s is not).
-    const keep = kind === 'error' ? 5 : 2;
+    const keep = kind === 'error' ? 5 : kind === 'warning' ? 4 : 2;
     set((s) => ({ toasts: [...s.toasts, { id, text, kind }].slice(-keep) }));
-    setTimeout(() => get().dismiss(id), kind === 'error' ? 10_000 : 3200);
+    setTimeout(() => get().dismiss(id), kind === 'error' ? 10_000 : kind === 'warning' ? 6_000 : 3200);
   },
   dismiss: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
 }));

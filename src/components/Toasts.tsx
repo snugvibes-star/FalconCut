@@ -1,9 +1,10 @@
-import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react';
+import { AlertCircle, AlertTriangle, CheckCircle2, Info, X } from 'lucide-react';
 import { useUI, type Toast } from '../state/ui';
 
 const APPEARANCE: Record<Toast['kind'], { label: string; color: string; Icon: typeof Info }> = {
   info: { label: 'Info', color: 'text-pulse', Icon: Info },
   success: { label: 'Success', color: 'text-signal', Icon: CheckCircle2 },
+  warning: { label: 'Warning', color: 'text-heat-amber', Icon: AlertTriangle },
   error: { label: 'Error', color: 'text-heat', Icon: AlertCircle },
 };
 

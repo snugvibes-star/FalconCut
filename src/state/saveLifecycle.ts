@@ -12,6 +12,24 @@ import { useUI } from './ui';
 let installed = false;
 let lastRejectionAt = 0;
 let lastRejectionMessage = '';
+/** Persistence is requested once per session, after a real project exists. */
+let persistAsked = false;
+
+/** Ask the browser not to evict this origin's IndexedDB under disk pressure.
+ *  Denial is not fatal, but the user should know their only copy is evictable. */
+async function ensurePersistentStorage(): Promise<void> {
+  try {
+    if (!navigator.storage?.persist || !navigator.storage.persisted) return;
+    if (await navigator.storage.persisted()) return;
+    const granted = await navigator.storage.persist();
+    if (!granted) {
+      useUI.getState().toast(
+        'Browser storage is not persistent here, so saved projects can be evicted. Export a project bundle to keep a backup.',
+        'warning',
+      );
+    }
+  } catch { /* storage API unavailable (private mode) */ }
+}
 
 export function installSaveLifecycle(): () => void {
   if (installed || typeof window === 'undefined') return () => {};
@@ -53,8 +71,15 @@ export function installSaveLifecycle(): () => void {
   document.addEventListener('visibilitychange', onVisibility);
   window.addEventListener('unhandledrejection', onRejection);
   window.addEventListener('beforeunload', onBeforeUnload);
+  // Only ask once there is real work to protect, not on a blank first run.
+  const unsubPersist = useStore.subscribe((s) => {
+    if (persistAsked || !s.ready || !s.project.media.length) return;
+    persistAsked = true;
+    void ensurePersistentStorage();
+  });
 
   return () => {
+    unsubPersist();
     window.removeEventListener('pagehide', flush);
     document.removeEventListener('visibilitychange', onVisibility);
     window.removeEventListener('unhandledrejection', onRejection);
