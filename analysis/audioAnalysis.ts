@@ -128,27 +128,67 @@ export async function measureLoudness(buffer: AudioBuffer): Promise<{ integrated
 }
 
 /* ---------- FFT (radix-2) ---------- */
+
+interface FftStage { len: number; cos: Float64Array; sin: Float64Array }
+interface FftPlan { rev: Uint32Array; stages: FftStage[] }
+
+/** Bit-reversal and twiddle tables are identical for every FFT of the same
+ *  size, and voice isolation alone runs thousands of them per minute of audio.
+ *  Plans are small (a 1024-point plan is ~20 KB) and bounded. */
+const fftPlans = new Map<number, FftPlan | null>();
+const FFT_PLAN_CACHE_MAX = 8;
+
+function fftPlan(n: number): FftPlan | null {
+  const cached = fftPlans.get(n);
+  if (cached !== undefined) return cached;
+  let plan: FftPlan | null = null;
+  const bits = Math.log2(n);
+  if (Number.isInteger(bits) && bits > 0) {
+    const rev = new Uint32Array(n);
+    for (let i = 0; i < n; i++) {
+      let x = i, r = 0;
+      for (let b = 0; b < bits; b++) { r = (r << 1) | (x & 1); x >>= 1; }
+      rev[i] = r;
+    }
+    const stages: FftStage[] = [];
+    for (let len = 2; len <= n; len <<= 1) {
+      const half = len >> 1;
+      const cos = new Float64Array(half), sin = new Float64Array(half);
+      for (let k = 0; k < half; k++) {
+        const ang = (-2 * Math.PI * k) / len;
+        cos[k] = Math.cos(ang); sin[k] = Math.sin(ang);
+      }
+      stages.push({ len, cos, sin });
+    }
+    plan = { rev, stages };
+  }
+  if (fftPlans.size >= FFT_PLAN_CACHE_MAX) fftPlans.clear();
+  fftPlans.set(n, plan);
+  return plan;
+}
+
 export function fft(re: Float32Array, im: Float32Array) {
   const n = re.length;
-  for (let i = 1, j = 0; i < n; i++) {
-    let bit = n >> 1;
-    for (; j & bit; bit >>= 1) j ^= bit;
-    j ^= bit;
+  const plan = fftPlan(n);
+  // Only power-of-two sizes are supported (the radix-2 algorithm below
+  // requires it); the old bit-twiddling loop silently produced garbage for
+  // anything else, so refusing is the honest behaviour.
+  if (!plan) return;
+  const { rev } = plan;
+  for (let i = 0; i < n; i++) {
+    const j = rev[i];
     if (i < j) { [re[i], re[j]] = [re[j], re[i]]; [im[i], im[j]] = [im[j], im[i]]; }
   }
-  for (let len = 2; len <= n; len <<= 1) {
-    const ang = (-2 * Math.PI) / len;
-    const wr = Math.cos(ang), wi = Math.sin(ang);
+  for (const { len, cos, sin } of plan.stages) {
+    const half = len >> 1;
     for (let i = 0; i < n; i += len) {
-      let cr = 1, ci = 0;
-      for (let k = 0; k < len / 2; k++) {
+      for (let k = 0; k < half; k++) {
+        const cr = cos[k], ci = sin[k];
         const ur = re[i + k], ui = im[i + k];
-        const vr = re[i + k + len / 2] * cr - im[i + k + len / 2] * ci;
-        const vi = re[i + k + len / 2] * ci + im[i + k + len / 2] * cr;
+        const vr = re[i + k + half] * cr - im[i + k + half] * ci;
+        const vi = re[i + k + half] * ci + im[i + k + half] * cr;
         re[i + k] = ur + vr; im[i + k] = ui + vi;
-        re[i + k + len / 2] = ur - vr; im[i + k + len / 2] = ui - vi;
-        const ncr = cr * wr - ci * wi;
-        ci = cr * wi + ci * wr; cr = ncr;
+        re[i + k + half] = ur - vr; im[i + k + half] = ui - vi;
       }
     }
   }
