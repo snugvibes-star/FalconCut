@@ -219,7 +219,9 @@ export function usePlayback() {
       prevProject = s.project;
       if (s.playing) {
         lastSig = audioSig(s);
-        startAudio(s.playhead);
+        // Audio is optional; the picture clock is not. A failed AudioContext or
+        // buffer decode must never leave `playing: true` with no rAF running.
+        try { startAudio(s.playhead); } catch { /* preview stays silent */ }
         lastRef.current = performance.now();
         rafRef.current = requestAnimationFrame(tick);
       } else {

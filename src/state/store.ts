@@ -209,6 +209,12 @@ let saveDirty = false;
  * instead of racing a second write against the first. */
 let saveWriting = false;
 let saveWaiters: (() => void)[] = [];
+/** Lint is O(clips × tracks) and runs after every edit. A slider drag commits
+ *  at frame rate, so lint at most every LINT_INTERVAL and once more after the
+ *  gesture settles. The first edit in a quiet period still lints immediately. */
+let lintTimer: ReturnType<typeof setTimeout> | null = null;
+let lintedAt = 0;
+const LINT_INTERVAL = 200;
 
 function packOf(p: Project) {
   return effectivePack(getPack(p), p.rules);
@@ -299,18 +305,31 @@ export const useStore = create<State>()((set, get) => {
     const cur = get();
     const playhead = Math.min(cur.playhead, dur);
     const stopAtEnd = cur.playing && playhead >= dur;
+    // Lint at most every LINT_INTERVAL while an edit is streaming in (slider
+    // drags, live captions), then once more when it settles.
+    const now = Date.now();
+    if (lintTimer) { clearTimeout(lintTimer); lintTimer = null; }
+    const lintNow = now - lintedAt >= LINT_INTERVAL;
+    if (lintNow) lintedAt = now;
+    else lintTimer = setTimeout(() => {
+      lintTimer = null;
+      lintedAt = Date.now();
+      set((s) => ({ lint: relint(s.project) }));
+    }, LINT_INTERVAL - (now - lintedAt));
+    // Set lookup instead of selection × clips scans on every commit.
+    const liveIds = new Set(p.clips.map((c) => c.id));
     set({
       project: p,
       playhead,
       // Undo/redo can remove the selected clip; drop stale ids so the preview
       // never looks like the selected layer vanished.
-      selection: cur.selection.filter((id) => p.clips.some((c) => c.id === id)),
+      selection: cur.selection.filter((id) => liveIds.has(id)),
       playing: stopAtEnd ? false : cur.playing,
       canUndo: history.canUndo,
       canRedo: history.canRedo,
       undoLabel: history.undoLabel,
       redoLabel: history.redoLabel,
-      lint: relint(p),
+      lint: lintNow ? relint(p) : cur.lint,
     });
     if (stopAtEnd) cur.pool.pauseAll();
     void label;

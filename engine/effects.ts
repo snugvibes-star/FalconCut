@@ -4,7 +4,7 @@
  * Pixel ops (temperature, chroma key, sharpen) always run on a scratch canvas.
  */
 import type { Clip, Effect, Lut } from './types';
-import { evalKeyframes } from './easing';
+import { evalKeyframes, keyframesByPath } from './easing';
 import { bakeLut, type BakedLut } from './luts';
 
 export interface ResolvedEffects {
@@ -77,10 +77,11 @@ export function resolveEffects(clip: Clip, localT: number, filterSupported: bool
     grayscale: 0, sepia: 0, hue: 0, blur: 0, sharpen: 0, vignette: 0, negate: 0, normalize: 0,
     pixelate: 0, noise: 0, rgbSplit: 0, glow: 0, needsPixels: false,
   };
+  const byPath = keyframesByPath(clip.keyframes);
   const val = (e: Effect, key: string, def: number) => {
-    const kfs = clip.keyframes.filter((k) => k.path === `effects.${e.id}.${key}`);
+    const kfs = byPath.get(`effects.${e.id}.${key}`);
     const base = typeof e.params[key] === 'number' ? (e.params[key] as number) : def;
-    return evalKeyframes(kfs, localT, base);
+    return kfs ? evalKeyframes(kfs, localT, base) : base;
   };
   const filters: string[] = [];
   for (const e of clip.effects) {

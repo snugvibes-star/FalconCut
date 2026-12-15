@@ -35,6 +35,8 @@ const KIND_BADGE: Record<Track['kind'], { text: string; cls: string }> = {
 
 const stripCache = new Map<string, { i: number; url: string }[]>();
 const STRIP_CACHE_MAX = 200;
+/** Shared empty track list: never allocate one per track per frame. */
+const NO_CLIPS: Clip[] = [];
 const stripCacheGet = (key: string) => {
   const v = stripCache.get(key);
   if (v) { stripCache.delete(key); stripCache.set(key, v); } // LRU touch
@@ -847,15 +849,29 @@ export function Timeline() {
     s.commit(acts, 'Close gaps');
   };
 
+  /** Clips grouped per track once per project change. The timeline re-renders
+   *  at playback rate, and filtering+sorting every clip for every track on
+   *  each frame was O(tracks × clips log clips). */
+  const clipsByTrack = useMemo(() => {
+    const map = new Map<string, Clip[]>();
+    for (const c of project.clips) {
+      const list = map.get(c.trackId);
+      if (list) list.push(c);
+      else map.set(c.trackId, [c]);
+    }
+    for (const list of map.values()) list.sort((a, b) => a.start - b.start);
+    return map;
+  }, [project]);
+
   const hasGaps = useMemo(() => project.tracks.some((track) => {
     if (track.kind === 'text') return false;
     let cursor = 0;
-    for (const c of clipsOnTrack(project, track.id)) {
+    for (const c of clipsByTrack.get(track.id) ?? NO_CLIPS) {
       if (c.start > cursor + 0.04) return true;
       cursor = Math.max(cursor, c.start + c.duration);
     }
     return false;
-  }), [project]);
+  }), [project, clipsByTrack]);
 
   const addMarker = () => {
     const s = useStore.getState();
@@ -1085,7 +1101,7 @@ export function Timeline() {
           {/* tracks */}
           {renderNewTrackGhost('above')}
           {tracks.map((track, ti) => {
-            const clips = clipsOnTrack(project, track.id);
+            const clips = clipsByTrack.get(track.id) ?? NO_CLIPS;
             /* tiny dim loudness meter for audio track headers, static at playhead */
             let meterLevel: number | null = null;
             if (track.kind === 'audio') {

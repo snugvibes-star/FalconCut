@@ -54,7 +54,9 @@ export function CropOverlay({ scale }: { scale: number }) {
   const [rect, setRect] = useState<Rect | null>(null);
   const [baking, setBaking] = useState(false);
   const [bakeProgress, setBakeProgress] = useState(0);
-  const [bakeQuality, setBakeQuality] = useState<ExportQuality>('standard');
+  /** One quality for the single-clip bake; the quality picker row was removed
+   *  from the toolbar, so keep the sane middle setting. */
+  const bakeQuality: ExportQuality = 'standard';
   const bakeAbort = useRef<AbortController | null>(null);
 
   const clip: Clip | undefined = selection[0] ? project.clips.find((c) => c.id === selection[0]) : undefined;
@@ -442,22 +444,6 @@ export function CropOverlay({ scale }: { scale: number }) {
           <button key={label} className="rounded px-1.5 py-0.5 text-[10px] text-paper-dim hover:bg-ink-750 hover:text-paper"
             onClick={() => setAspectPreset(ratio)} title={`Crop to ${label} aspect around the current region`}>{label}</button>
         ))}
-      </div>
-      <div className="absolute bottom-[92px] left-1/2 z-20 flex max-w-[calc(100%-0.75rem)] -translate-x-1/2 items-center gap-1 rounded-lg border border-line bg-ink-950/90 px-1.5 py-1 text-[10px] shadow-panel">
-        <span className="text-paper-faint">Quality</span>
-        <select className="rounded border border-line bg-ink-850 px-1 py-0.5 text-[10px] text-paper"
-          value={bakeQuality} onChange={(e) => setBakeQuality(e.target.value as ExportQuality)}
-          disabled={baking} title="Draft is fastest; High is slowest with the least generation loss">
-          <option value="draft">Draft</option>
-          <option value="standard">Standard</option>
-          <option value="high">High</option>
-        </select>
-        <button className="rounded px-1.5 py-0.5 text-paper-dim hover:bg-ink-750 hover:text-paper disabled:opacity-40"
-          disabled={baking || !project.clips.some(needsBake)}
-          onClick={() => void bakeCrop(project.clips.filter(needsBake))}
-          title="Bake every cropped clip on the timeline in one undo step">
-          Bake all ({project.clips.filter(needsBake).length})
-        </button>
       </div>
       {baking && (
         <div className="pointer-events-none absolute bottom-[124px] left-1/2 z-30 w-[min(320px,90%)] -translate-x-1/2 rounded-md border border-line bg-ink-950/95 px-2 py-1.5 text-center text-[10px] text-paper-dim shadow-panel">

@@ -6,7 +6,7 @@
  */
 import type { Clip, Project, Transform } from './types';
 import { getMedia, defaultTransform, sourceTimeOf } from './types';
-import { evalKeyframes } from './easing';
+import { evalKeyframes, keyframesByPath, NO_KEYFRAMES } from './easing';
 import { resolveEffects, drawVignette } from './effects';
 import { applyPixelOpsFast } from './gl/colorPass';
 import { bakeLut } from './luts';
@@ -75,7 +75,12 @@ function scratchCap(w: number, h: number): number {
 export function resolvedTransform(clip: Clip, localT: number): Transform {
   // Merge defaults so projects saved before skewX/skewY still render.
   const tr = { ...defaultTransform(), ...clip.transform };
-  const kf = (path: string, base: number) => evalKeyframes(clip.keyframes.filter((k) => k.path === path), localT, base);
+  if (!clip.keyframes.length) return tr;
+  const byPath = keyframesByPath(clip.keyframes);
+  const kf = (path: string, base: number) => {
+    const keys = byPath.get(path);
+    return keys ? evalKeyframes(keys, localT, base) : base;
+  };
   tr.x = kf('transform.x', tr.x);
   tr.y = kf('transform.y', tr.y);
   tr.scale = kf('transform.scale', tr.scale);
@@ -90,7 +95,8 @@ export function clipVolumeAt(clip: Clip, localT: number): number {
   // Mute is independent of automation: a hard-muted clip stays silent even when
   // a volume keyframe would otherwise bring it back up.
   if (clip.muted) return 0;
-  return Math.max(0, evalKeyframes(clip.keyframes.filter((k) => k.path === 'volume'), localT, clip.volume));
+  const keys = clip.keyframes.length ? clip.keyframes.filter((k) => k.path === 'volume') : NO_KEYFRAMES;
+  return Math.max(0, evalKeyframes(keys, localT, clip.volume));
 }
 
 interface LayerOpts { alpha?: number; dx?: number; extraScale?: number; extraRotation?: number; clipRect?: [number, number, number, number]; composite?: GlobalCompositeOperation }
@@ -626,7 +632,11 @@ export function renderFrame(p: Project, t: number, ctx: Ctx2D, resolver: MediaRe
 export function resolvedMask(clip: Clip, localT: number) {
   const m = clip.mask;
   if (!m) return m;
-  const ev = (path: string, base: number) => evalKeyframes(clip.keyframes.filter((k) => k.path === path), localT, base);
+  const byPath = keyframesByPath(clip.keyframes);
+  const ev = (path: string, base: number) => {
+    const keys = byPath.get(path);
+    return keys ? evalKeyframes(keys, localT, base) : base;
+  };
   return {
     ...m,
     x: ev('mask.x', m.x),

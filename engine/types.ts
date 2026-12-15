@@ -656,8 +656,13 @@ export function activeClips(p: Project, t: number): Clip[] {
 
 /** Sorted ramp points, or null when the clip runs at a constant speed. */
 export function speedPointsOf(clip: Clip): SpeedPoint[] | null {
-  if (!clip.speedPoints || clip.speedPoints.length === 0) return null;
-  return [...clip.speedPoints].sort((a, b) => a.t - b.t);
+  const pts = clip.speedPoints;
+  if (!pts || pts.length === 0) return null;
+  // Already-sorted ramps are the norm; only copy when the order is wrong.
+  for (let i = 1; i < pts.length; i++) {
+    if (pts[i].t < pts[i - 1].t) return [...pts].sort((a, b) => a.t - b.t);
+  }
+  return pts;
 }
 
 /** Instantaneous speed at clip-local time `localT` (linear interp between

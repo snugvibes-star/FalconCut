@@ -14,6 +14,22 @@ export function ease(name: Easing, t: number): number {
   return (easings[name] ?? easings.linear)(clamped);
 }
 
+/** Group keyframes by property path in one pass. Callers that evaluate many
+ *  animated properties of the same clip should group once per frame instead
+ *  of filtering the whole keyframe list for every property. */
+export function keyframesByPath<T extends { path: string }>(kfs: T[]): Map<string, T[]> {
+  const out = new Map<string, T[]>();
+  for (const k of kfs) {
+    const list = out.get(k.path);
+    if (list) list.push(k);
+    else out.set(k.path, [k]);
+  }
+  return out;
+}
+
+/** Shared empty list: `?? []` would allocate on every unanimated property. */
+export const NO_KEYFRAMES: never[] = [];
+
 /** Interpolate a keyframed numeric property at clip-local time. */
 export function evalKeyframes(
   kfs: { time: number; value: number; easing: Easing }[],
@@ -21,7 +37,16 @@ export function evalKeyframes(
   base: number
 ): number {
   if (!kfs.length) return base;
-  const sorted = [...kfs].sort((a, b) => a.time - b.time);
+  // Most lists are already time-ordered (keyframes are appended or edited in
+  // place). Check first: copying and sorting on every evaluation was by far
+  // the most expensive part of the per-frame hot path.
+  let sorted = kfs;
+  for (let i = 1; i < kfs.length; i++) {
+    if (kfs[i].time < kfs[i - 1].time) {
+      sorted = [...kfs].sort((a, b) => a.time - b.time);
+      break;
+    }
+  }
   if (t <= sorted[0].time) return sorted[0].value;
   if (t >= sorted[sorted.length - 1].time) return sorted[sorted.length - 1].value;
   for (let i = 0; i < sorted.length - 1; i++) {
