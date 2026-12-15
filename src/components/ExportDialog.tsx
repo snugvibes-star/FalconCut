@@ -70,7 +70,7 @@ export function ExportDialog() {
   if (support && !support.supported) preflight.push(`${support.label} — WebM capture will be used instead.`);
   if (project.settings.width % 2 || project.settings.height % 2) preflight.push('Output dimensions must be even numbers for video encoding.');
   if (project.settings.width > 3840 || project.settings.height > 2160) preflight.push('Output above 4K may fail on this device; try a lower resolution.');
-  if (!offline && duration > 300) preflight.push('WebM capture is real-time: this project takes about its full duration to export.');
+  if (!offline && duration > 300) preflight.push('Video export over 5 minutes needs Chrome or Edge (WebCodecs). On this browser, export a marked zone as GIF, or a still/WAV instead.');
   if (storage && storage.quota > 0 && duration > 60 && storage.quota - storage.usage < 750 * 1024 * 1024) {
     preflight.push('Less than 750 MB of local storage is free — exports may fail. Free space before rendering.');
   }

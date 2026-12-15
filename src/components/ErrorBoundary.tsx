@@ -28,15 +28,32 @@ export class ErrorBoundary extends Component<Props, State> {
         this.setState({ backupError: 'No autosaved project was found on this device.' });
         return;
       }
-      downloadBlob(new Blob([JSON.stringify(latest, null, 2)], { type: 'application/json' }), `${latest.name}-recovery.json`);
-      this.setState({ backupError: '' });
+      // A bundle carries the media too: a JSON-only backup cannot be reopened
+      // on another device without every original file.
+      const [{ buildProjectBundle }, { getBlob }] = await Promise.all([
+        import('../state/projectBundle'),
+        import('../state/persistence'),
+      ]);
+      const bundle = await buildProjectBundle(latest, getBlob);
+      downloadBlob(bundle.blob, `${latest.name}-recovery.falconcut.json`);
+      this.setState({
+        backupError: bundle.skipped.length
+          ? `Backup saved; ${bundle.skipped.length} large source file(s) were not embedded.`
+          : '',
+      });
     } catch (e) {
       this.setState({ backupError: `Backup failed: ${e instanceof Error ? e.message : 'storage is unavailable'}` });
     }
   };
 
   private resetStorage = async () => {
-    if (!window.confirm('Reset local data? This permanently deletes ALL saved projects, imported media files, version snapshots and settings on this device. Download a recovery JSON first if you want to keep your edit.')) return;
+    // Never pretend a reset worked: without databases() we cannot even list
+    // what would be deleted, and reloading would look like success.
+    if (typeof indexedDB.databases !== 'function') {
+      this.setState({ backupError: 'This browser cannot list local databases, so Reset cannot verify what it deletes. Clear this site’s data in the browser settings instead.' });
+      return;
+    }
+    if (!window.confirm('Reset local data? This permanently deletes ALL saved projects, imported media files, version snapshots and settings on this device. Download a recovery backup first if you want to keep your edit.')) return;
     try {
       localStorage.clear();
       const dbs = await indexedDB.databases();
@@ -45,7 +62,15 @@ export class ErrorBoundary extends Component<Props, State> {
         const q = indexedDB.deleteDatabase(d.name);
         q.onsuccess = q.onerror = q.onblocked = () => res();
       })));
-    } catch { /* best effort */ }
+      const remaining = await indexedDB.databases();
+      if (remaining.length) {
+        this.setState({ backupError: `Reset could not delete: ${remaining.map((d) => d.name).filter(Boolean).join(', ')}. Close other tabs of this app and try again.` });
+        return;
+      }
+    } catch (e) {
+      this.setState({ backupError: `Reset failed: ${e instanceof Error ? e.message : 'storage is unavailable'}` });
+      return;
+    }
     location.reload();
   };
 
@@ -85,7 +110,7 @@ export class ErrorBoundary extends Component<Props, State> {
           </p>
           {this.state.backupError && <p role="alert" className="mb-3 text-[11px] text-heat">{this.state.backupError}</p>}
           <button className="btn-solid w-full mb-2 text-xs" onClick={() => void this.downloadBackup()}>
-            <Download size={14} /> Download my project first (JSON backup)
+            <Download size={14} /> Download my project first (backup with media)
           </button>
           <div className="flex gap-2 justify-center">
             <button className="btn-signal" onClick={() => location.reload()}><RefreshCw size={14} /> Reload editor</button>
