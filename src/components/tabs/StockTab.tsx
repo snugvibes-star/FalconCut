@@ -204,11 +204,12 @@ export function StockTab() {
       const blob = await res.blob();
       if (blob.type === 'text/html') throw new Error('Blocked by the CDN (CORS) — download this file manually and import it from the Media tab');
       const file = new File([blob], filename, { type: blob.type || 'application/octet-stream' });
-      const { imported, skipped } = await useStore.getState().importFiles([file]);
+      const { imported, skipped, ids } = await useStore.getState().importFiles([file], { addToTimeline: false });
       if (imported) {
-        // Add straight to the timeline like the Media tab does.
+        // Place once, explicitly, using the id importFiles returned (the last
+        // media entry is not necessarily this file when it was reused).
         const p = useStore.getState().project;
-        const asset = p.media[p.media.length - 1];
+        const asset = p.media.find((m) => m.id === ids[0]);
         if (asset) {
           const isAudio = asset.type === 'audio';
           const track = p.tracks.find((t) => t.kind === (isAudio ? 'audio' : 'video'));

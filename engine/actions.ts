@@ -20,6 +20,9 @@ export type Action =
   | { type: 'add_lut'; lut: Lut }
   | { type: 'remove_lut'; lutId: string }
   | { type: 'remove_media'; mediaId: string }
+  /** Attach a new source blob/metadata to an asset that is still referenced by
+   *  clips (offline media after a JSON restore, or a moved file). */
+  | { type: 'relink_media'; mediaId: string; patch: Partial<Pick<MediaAsset, 'blobKey' | 'size' | 'mime' | 'duration' | 'width' | 'height' | 'hasAudio' | 'audioTracks'>> }
   | { type: 'add_track'; track: Partial<Track> & { kind: Track['kind'] }; index?: number }
   | { type: 'remove_track'; trackId: string }
   | { type: 'set_track'; trackId: string; patch: Partial<Pick<Track, 'name' | 'locked' | 'muted' | 'hidden' | 'solo' | 'soloMode' | 'volume' | 'height' | 'layoutLocked'>> }
@@ -93,6 +96,7 @@ export const ACTION_SCHEMA: Record<Action['type'], string> = {
   add_lut: 'Register an imported color LUT (.cube). Params: lut object.',
   remove_lut: 'Delete a LUT and every effect that references it. Params: lutId.',
   remove_media: 'Remove a media asset and every clip that uses it. Params: mediaId.',
+  relink_media: 'Reconnect an existing media asset to a source file: patch blobKey, size, mime, duration, width, height, hasAudio or audioTracks. Clips are kept.',
   add_track: 'Add a timeline track. kind: video | audio | text. Higher video tracks draw on top.',
   remove_track: 'Delete a track and all clips on it.',
   set_track: 'Change track name/locked/muted/hidden/layoutLocked.',
@@ -555,6 +559,14 @@ export function applyAction(project: Project, action: Action): Project {
         p.media = p.media.filter((m) => m.id !== action.mediaId);
         p.clips = p.clips.filter((c) => c.mediaId !== action.mediaId);
         if (p.analysis) delete p.analysis.byMedia[action.mediaId];
+        break;
+      }
+      case 'relink_media': {
+        const m = p.media.find((x) => x.id === action.mediaId);
+        if (!m) break;
+        for (const [k, v] of Object.entries(action.patch ?? {})) {
+          if (v !== undefined) (m as unknown as Record<string, unknown>)[k] = v;
+        }
         break;
       }
       case 'add_track': {

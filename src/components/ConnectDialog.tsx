@@ -67,7 +67,7 @@ export function ConnectDialog() {
           {session.activity.length === 0 ? <p className="text-paper-faint">No agent activity yet.</p> : <ul className="max-h-36 overflow-y-auto space-y-1 font-mono text-[10px] text-paper-dim">{session.activity.map((a, i) => <li key={`${a.at}-${i}`}>{new Date(a.at).toLocaleTimeString()} · {a.text}</li>)}</ul>}
         </div>
       </>}
-      {error && <p role="alert" className="text-heat">{error}</p>}
+      {error && <p role="alert" className="alert-error">{error}</p>}
       <div className="border-t border-line pt-3 text-paper-faint">No relay needed for in-page agents: <code className="text-pulse">window.falconcut</code>. Tool definitions are available at <a href="/tools.json" target="_blank" rel="noreferrer" className="text-pulse underline">/tools.json</a>.</div>
     </div>
   </Dialog>;

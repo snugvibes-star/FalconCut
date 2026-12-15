@@ -59,6 +59,8 @@ export class MediaPool implements MediaResolver {
   private lastFrames = new Map<string, HTMLCanvasElement>();
   private buffers = new Map<string, AudioBuffer>();
   private assets = new Map<string, MediaAsset>();
+  /** Assets whose decoder element reported a codec/container error. */
+  private failed = new Set<string>();
   /** Registration time per asset, used to give fresh imports a grace period
    * before an orphan sweep can unregister them. */
   private registeredAt = new Map<string, number>();
@@ -121,6 +123,9 @@ export class MediaPool implements MediaResolver {
       });
       this.videos.set(asset.id, entry);
       el.addEventListener('loadeddata', () => { this.captureFrame(asset.id, el); this.onFrameReady?.(); });
+      // Remember a codec failure so import can reject the file instead of
+      // adding a normal-looking black clip.
+      el.addEventListener('error', () => { this.failed.add(asset.id); }, { once: true });
       await new Promise<void>((res) => {
         if (el.readyState >= 2) return res();
         let done = false;
@@ -440,6 +445,11 @@ export class MediaPool implements MediaResolver {
     for (const a of this.useAudios.values()) if (!a.el.paused) a.el.pause();
   }
 
+  /** True when the decoder element for this asset reported an error: the
+   *  browser cannot play its codec/container. Import rejects such a file
+   *  instead of placing a normal-looking black clip. */
+  hasFailed(mediaId: string): boolean { return this.failed.has(mediaId); }
+
   size(mediaId: string): { width: number; height: number } | null {
     const a = this.assets.get(mediaId);
     // A failed/timeout probe leaves 0×0 metadata. Never return that: the
@@ -566,6 +576,8 @@ export class MediaPool implements MediaResolver {
 
   unregister(mediaId: string) {
     this.registeredAt.delete(mediaId);
+    this.failed.delete(mediaId);
+    this.elementAudio.delete(mediaId);
     const sampler = this.samplers.get(mediaId);
     if (sampler) { sampler.pause(); sampler.removeAttribute('src'); sampler.load(); this.samplers.delete(mediaId); }
     const v = this.videos.get(mediaId);

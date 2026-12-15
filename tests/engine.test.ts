@@ -96,6 +96,21 @@ describe('actions', () => {
     expect(c.duration).toBeGreaterThan(3);
   });
 
+  it('relinks a media asset without touching its clips', () => {
+    let p = baseProject();
+    const asset = p.media[0];
+    const clipIds = p.clips.map((c) => c.id).sort();
+    p = applyAction(p, { type: 'relink_media', mediaId: asset.id, patch: { blobKey: 'media_new', size: 42, mime: 'video/mp4' } });
+    const relinked = p.media.find((m) => m.id === asset.id)!;
+    expect(relinked.blobKey).toBe('media_new');
+    expect(relinked.size).toBe(42);
+    expect(relinked.name).toBe(asset.name);
+    expect(p.clips.map((c) => c.id).sort()).toEqual(clipIds);
+    // A stale id is a no-op, never a crash.
+    const same = applyAction(p, { type: 'relink_media', mediaId: 'nope', patch: { blobKey: 'x' } });
+    expect(same.media).toHaveLength(p.media.length);
+  });
+
   it('ripple delete does not destroy notes just after the removed range', () => {
     let p = baseProject();
     p = applyAction(p, { type: 'add_tack', tack: { id: 't1', time: 20, text: 'note' } as any });

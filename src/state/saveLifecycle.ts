@@ -40,15 +40,25 @@ export function installSaveLifecycle(): () => void {
     // Keep the full error in devtools for debugging.
     console.error('[FalconCut] unhandled rejection:', event.reason);
   };
+  const onBeforeUnload = (e: BeforeUnloadEvent) => {
+    // The 800 ms autosave debounce (or a failed save) means closing now can
+    // lose the last edit. Ask the browser to confirm instead of losing it.
+    const status = useStore.getState().saveStatus;
+    if (status !== 'saving' && status !== 'error') return;
+    e.preventDefault();
+    e.returnValue = '';
+  };
 
   window.addEventListener('pagehide', flush);
   document.addEventListener('visibilitychange', onVisibility);
   window.addEventListener('unhandledrejection', onRejection);
+  window.addEventListener('beforeunload', onBeforeUnload);
 
   return () => {
     window.removeEventListener('pagehide', flush);
     document.removeEventListener('visibilitychange', onVisibility);
     window.removeEventListener('unhandledrejection', onRejection);
+    window.removeEventListener('beforeunload', onBeforeUnload);
     installed = false;
   };
 }

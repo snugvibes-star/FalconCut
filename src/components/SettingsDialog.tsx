@@ -425,7 +425,7 @@ export function SettingsDialog() {
           <h3 className="mb-1 font-display font-semibold text-paper">What leaves your device</h3>
           <p>Videos and media files stay local. When you use AI, your prompts, transcript text and project summary are sent to the configured endpoint along with your API key. Only use an endpoint you trust.</p>
         </div>
-        {error && <p role="alert" className="text-xs text-heat">{error}</p>}
+        {error && <p role="alert" className="alert-error">{error}</p>}
         <div className="flex justify-end gap-2 border-t border-line pt-3">
           <button type="button" className="btn-solid focus-visible:outline focus-visible:outline-2 focus-visible:outline-signal" onClick={onClose}>Cancel</button>
           <button type="submit" className="btn-signal focus-visible:outline focus-visible:outline-2 focus-visible:outline-signal">Save settings</button>

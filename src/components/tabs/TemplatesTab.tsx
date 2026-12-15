@@ -80,7 +80,7 @@ function TemplateCard({ t, busy, onApply, onRemove }: {
           <span className="absolute right-1.5 top-1.5 rounded-md bg-black/40 px-1.5 py-0.5 text-[9px] font-mono text-white/80 backdrop-blur-sm">
             {t.aspect}
           </span>
-          <span className="absolute inset-0 flex items-center justify-center bg-ink-950/45 opacity-0 transition-opacity group-hover:opacity-100">
+          <span className="absolute inset-0 flex items-center justify-center bg-ink-950/45 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
             {busy
               ? <Loader2 size={18} className="animate-spin text-white" />
               : <span className="inline-flex items-center gap-1 rounded-full bg-white/95 px-2.5 py-1 text-[10px] font-semibold text-ink-950 shadow">
@@ -105,7 +105,7 @@ function TemplateCard({ t, busy, onApply, onRemove }: {
 
       {saved && onRemove && (
         <button
-          className="absolute right-1 top-1 rounded-md bg-black/45 p-1 text-white/70 opacity-0 transition-opacity hover:bg-heat/80 hover:text-white group-hover:opacity-100"
+          className="absolute right-1 top-1 rounded-md bg-black/45 p-1 text-white/70 opacity-0 transition-opacity hover:bg-heat/80 hover:text-white group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100"
           onClick={onRemove}
           title="Delete this saved recipe"
           aria-label={`Delete ${t.name}`}

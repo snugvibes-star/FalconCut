@@ -60,7 +60,7 @@ export function NewProjectDialog() {
           </select>
           <p id="new-project-size" className="mt-2 font-mono text-[11px] text-paper-dim">{width} × {height} px</p>
         </div>
-        {error && <p role="alert" className="text-xs text-heat">{error}</p>}
+        {error && <p role="alert" className="alert-error">{error}</p>}
         <div className="flex flex-wrap justify-end gap-2 border-t border-line pt-3">
           <button type="button" className="btn-solid focus-visible:outline focus-visible:outline-2 focus-visible:outline-signal" onClick={onClose}>Back to editor</button>
           <button type="submit" className="btn-signal focus-visible:outline focus-visible:outline-2 focus-visible:outline-signal" disabled={!name.trim() || busy}>{busy ? 'Saving & creating…' : 'Create project'}</button>

@@ -221,8 +221,11 @@ export const useUI = create<UIState>((set, get) => ({
   toggle: (d) => set((s) => ({ dialogs: { ...s.dialogs, [d]: !s.dialogs[d] } })),
   toast: (text, kind = 'info') => {
     const id = uid('toast');
-    set((s) => ({ toasts: [...s.toasts, { id, text, kind }].slice(-2) }));
-    setTimeout(() => get().dismiss(id), 3200);
+    // Errors are the one message a user must not miss: keep more of them and
+    // leave them on screen long enough to read (3.2 s is not).
+    const keep = kind === 'error' ? 5 : 2;
+    set((s) => ({ toasts: [...s.toasts, { id, text, kind }].slice(-keep) }));
+    setTimeout(() => get().dismiss(id), kind === 'error' ? 10_000 : 3200);
   },
   dismiss: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
 }));

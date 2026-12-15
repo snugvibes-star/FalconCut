@@ -13,7 +13,7 @@ export default {
         pulse: { DEFAULT: '#38BDF8', dim: '#0E7FBF' },
         mind: { DEFAULT: '#C084FC', dim: '#8B5CF6', deep: '#5B21B6' },
         heat: { DEFAULT: '#FB7185', amber: '#FBBF24', green: '#34D399' },
-        paper: { DEFAULT: '#EAEAEA', dim: '#A0A0A6', faint: '#6E6E76' },
+        paper: { DEFAULT: '#EAEAEA', dim: '#A0A0A6', faint: '#8A8A92' },
       },
       fontFamily: {
         display: ['"Space Grotesk Variable"', 'system-ui', 'sans-serif'],

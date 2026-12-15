@@ -239,8 +239,8 @@ export function MediaTab() {
                 </div>
                 <div className="flex items-center gap-1 px-1.5 py-1">
                   <span className="text-[11px] text-paper truncate flex-1">{m.name}</span>
-                  <button className="icon-btn p-0.5 cf-hover-action opacity-0 group-hover:opacity-100 shrink-0" onClick={(e) => { e.stopPropagation(); addToTimeline(m); }} title="Add to timeline"><Plus size={13} /></button>
-                  <button className="icon-btn p-0.5 cf-hover-action opacity-0 group-hover:opacity-100 hover:text-heat shrink-0" onClick={(e) => {
+                  <button className="icon-btn p-0.5 cf-hover-action opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 shrink-0" onClick={(e) => { e.stopPropagation(); addToTimeline(m); }} title="Add to timeline"><Plus size={13} /></button>
+                  <button className="icon-btn p-0.5 cf-hover-action opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 hover:text-heat shrink-0" onClick={(e) => {
                      e.stopPropagation();
                      const count = useStore.getState().project.clips.filter((c) => c.mediaId === m.id).length;
                      const question = count

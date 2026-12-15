@@ -71,7 +71,7 @@ export function MediaLibrary({ overlayOpen, onOverlayClose }: MediaLibraryProps)
   const Panel = PANELS[leftTab];
 
   const strip = (onPick?: () => void) => (
-    <div className="cf-tab-rail grid grid-cols-6 gap-0.5 p-1 border-b border-line shrink-0">
+    <div className="cf-tab-rail grid grid-cols-6 gap-0.5 p-1.5 border-b border-line shrink-0">
       {TABS.map((t) => {
         const Icon = t.icon;
         const active = leftTab === t.id;
@@ -80,9 +80,9 @@ export function MediaLibrary({ overlayOpen, onOverlayClose }: MediaLibraryProps)
             key={t.id}
             onClick={() => { setLeftTab(t.id); onPick?.(); }}
             title={t.label}
-            className={`flex flex-col items-center justify-center gap-0.5 rounded-md py-1.5 text-[9px] font-medium leading-none transition-colors ${active ? 'bg-ink-700 text-paper' : 'text-paper-dim hover:text-paper hover:bg-ink-800'}`}
+            className={`flex flex-col items-center justify-center gap-0.5 rounded-lg py-1.5 text-[10px] font-medium leading-none transition-colors ${active ? 'bg-ink-700 text-paper' : 'text-paper-dim hover:text-paper hover:bg-ink-800'}`}
           >
-            <Icon size={14} /> <span className="truncate w-full text-center px-0.5">{t.label}</span>
+            <Icon size={15} /> <span className="truncate w-full text-center px-0.5">{t.label}</span>
           </button>
         );
       })}

@@ -402,27 +402,38 @@ export const useStore = create<State>()((set, get) => {
       try {
         const recent = await latestProject();
         if (recent) {
+          const epoch = projectEpoch;
           history.reset(recent);
-          // re-register media blobs from IndexedDB
-          for (const asset of recent.media) {
-            if (asset.blobKey) {
-              const blob = await getBlob(asset.blobKey);
-              if (blob) await pool.register(asset, blob);
-            } else if (asset.type === 'generator') {
-              await pool.register(asset);
-            }
-          }
-          let savedVersions: Version[] = [];
-          try {
-            savedVersions = (await loadVersions(recent.id)).map(({ projectId: _projectId, ...v }) => v);
-          } catch { /* version store unavailable — keep working without it */ }
           // The document came from disk: saying "Not saved yet" here would
           // make a returning user think their work is at risk.
           set({
-            project: history.current, versions: savedVersions, lint: relint(history.current),
+            project: history.current, lint: relint(history.current),
             ready: true, canUndo: false, canRedo: false,
             saveStatus: 'saved', lastSaved: recent.updatedAt ?? Date.now(),
           });
+          // Rehydrate media and versions AFTER first paint. register() waits up
+          // to 5 s for video metadata per asset, which used to keep a returning
+          // user on the loading screen for tens of seconds. The pool reports
+          // late readiness through onFrameReady/onBufferReady.
+          void (async () => {
+            for (const asset of recent.media) {
+              if (projectEpoch !== epoch) return;
+              try {
+                if (asset.blobKey) {
+                  const blob = await getBlob(asset.blobKey);
+                  if (projectEpoch !== epoch) return;
+                  if (blob) await pool.register(asset, blob);
+                } else if (asset.type === 'generator') {
+                  await pool.register(asset);
+                }
+              } catch { /* one unreadable asset must not discard the project */ }
+            }
+            let savedVersions: Version[] = [];
+            try {
+              savedVersions = (await loadVersions(recent.id)).map(({ projectId: _projectId, ...v }) => v);
+            } catch { /* version store unavailable — keep working without it */ }
+            if (projectEpoch === epoch && get().project.id === recent.id) set({ versions: savedVersions });
+          })();
           return;
         }
       } catch { /* storage unavailable — start fresh */ }
@@ -608,6 +619,7 @@ export const useStore = create<State>()((set, get) => {
         cursor = Math.max(cursor, start + dur);
       };
       for (const file of files) {
+        let writtenKey: string | null = null;
         try {
           const type = classifyFile(file);
           // Same name + size + MIME from this project's own imports = the same
@@ -615,12 +627,22 @@ export const useStore = create<State>()((set, get) => {
           const sameFile = (m: MediaAsset) => m.source === 'file' && m.name === file.name && m.size === file.size && (m.mime || '') === (file.type || '');
           const existing = [...addedThisBatch, ...p0.media].find(sameFile);
           if (existing) {
+            // A JSON-restored project keeps the asset entry but not the blob.
+            // Re-importing the source is the documented way back, so actually
+            // reconnect it instead of silently reusing an empty entry.
+            const missingBlob = existing.source === 'file' && (!existing.blobKey || !(await getBlob(existing.blobKey)));
+            if (missingBlob) {
+              const key = existing.blobKey ?? `media_${existing.id}`;
+              await putBlob(key, file);
+              await get().pool.register(existing, file);
+              actions.push({ type: 'relink_media', mediaId: existing.id, patch: { blobKey: key, size: file.size, mime: file.type || existing.mime } });
+            }
             placeOnTimeline(existing.id, existing, type);
             imported++;
             ids.push(existing.id);
             continue;
           }
-          let id = uid('media');
+          const id = uid('media');
           const blobKey = `media_${id}`;
           // Preflight local storage. A multi-GB movie that does not fit must
           // fail with a clear reason, not a generic "skipped" toast.
@@ -633,6 +655,7 @@ export const useStore = create<State>()((set, get) => {
             if (e instanceof Error && /Not enough local storage/.test(e.message)) throw e;
           }
           await putBlob(blobKey, file);
+          writtenKey = blobKey;
           const asset: MediaAsset = {
             id, name: file.name, type, duration: type === 'image' ? 5 : 0,
             width: 0, height: 0, hasAudio: type !== 'image', blobKey,
@@ -654,12 +677,20 @@ export const useStore = create<State>()((set, get) => {
               }
               if (!asset.duration && Number.isFinite(iso.duration) && iso.duration > 0) asset.duration = iso.duration;
             }
+            // A file the browser cannot read must not become a normal-looking
+            // 5 s black clip: that is the first impression of a new user.
+            if (!(asset.duration > 0) && !(asset.width > 0 && asset.height > 0)) {
+              throw new Error('could not read its duration or dimensions (unreadable file)');
+            }
           } else if (type === 'image') {
             const bmp = await createImageBitmap(file);
             asset.width = bmp.width; asset.height = bmp.height; bmp.close();
           }
           if (epoch !== projectEpoch) throw new Error('Project changed during import.');
           await get().pool.register(asset, file);
+          if (get().pool.hasFailed(asset.id)) {
+            throw new Error('the browser cannot decode this video (unsupported codec or container)');
+          }
           actions.push({ type: 'add_media', asset });
           placeOnTimeline(id, asset, type);
           addedThisBatch.push(asset);
@@ -668,6 +699,7 @@ export const useStore = create<State>()((set, get) => {
         } catch (err) {
           // One unreadable/corrupt file must not abort the whole import and
           // orphan every blob written before it — skip it and keep going.
+          if (writtenKey) { try { await deleteBlob(writtenKey); } catch { /* GC will get it */ } }
           skipped.push(`${file.name}: ${err instanceof Error ? err.message : 'could not be imported'}`);
           if (projectEpoch !== epoch) throw err;
         }

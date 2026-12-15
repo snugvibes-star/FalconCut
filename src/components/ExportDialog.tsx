@@ -424,7 +424,7 @@ export function ExportDialog() {
 
       {busy && busy !== 'video' && <p role="status" className="text-signal">Preparing {busy.toUpperCase()} locally…</p>}
       {error && (
-        <div role="alert" className="text-heat">
+        <div role="alert" className="alert-error">
           <p>{error}</p>
           <button className="btn-ghost mt-1 text-[11px] px-2 py-1" onClick={() => {
             const diagnostics = JSON.stringify({
