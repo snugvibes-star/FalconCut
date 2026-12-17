@@ -42,6 +42,37 @@ export interface VideoExportResult {
   height: number;
 }
 
+/**
+ * Order muxer writes by absolute file position and keep reserved-but-unwritten
+ * space as zeros.
+ *
+ * A streaming MP4 muxer with Fast Start reserves the moov area up front and
+ * fills it at the end, so writes arrive out of order and with a hole between
+ * the metadata and the media. Concatenating only the written chunks collapsed
+ * that hole and shifted every sample offset in moov (the video could still
+ * resync, the audio track could not). Overlapping writes are trimmed to the
+ * not-yet-written suffix.
+ */
+export function orderMuxerParts(parts: { position: number; blob: Blob }[]): Blob[] {
+  const sorted = [...parts].sort((a, b) => a.position - b.position);
+  const ordered: Blob[] = [];
+  let cursor = 0;
+  for (const part of sorted) {
+    if (part.position > cursor) {
+      ordered.push(new Blob([new Uint8Array(part.position - cursor)]));
+    } else if (part.position < cursor) {
+      const skip = cursor - part.position;
+      if (skip >= part.blob.size) continue;
+      ordered.push(part.blob.slice(skip));
+      cursor += part.blob.size - skip;
+      continue;
+    }
+    ordered.push(part.blob);
+    cursor = part.position + part.blob.size;
+  }
+  return ordered;
+}
+
 const QUALITY_MULT: Record<ExportQuality, number> = { draft: 0.55, standard: 1, high: 1.7 };
 
 interface CodecPlan {
@@ -153,27 +184,36 @@ export async function exportVideo(
   };
   let mp4: Mp4Muxer<Mp4StreamTarget> | null = null;
   let webm: WebmMuxer<WebmStreamTarget> | null = null;
+  /** A muxer limit exceeded inside an encoder callback would otherwise be
+   *  swallowed by WebCodecs and silently truncate a track. */
+  let muxError: Error | null = null;
   const addVideo = (chunk: EncodedVideoChunk, meta?: EncodedVideoChunkMetadata) => {
-    if (mp4) mp4.addVideoChunk(chunk, meta);
-    else if (webm) webm.addVideoChunk(chunk, meta);
+    try {
+      if (mp4) mp4.addVideoChunk(chunk, meta);
+      else if (webm) webm.addVideoChunk(chunk, meta);
+    } catch (e) { muxError = e instanceof Error ? e : new Error(String(e)); }
   };
   const addAudio = (chunk: EncodedAudioChunk, meta?: EncodedAudioChunkMetadata) => {
-    if (mp4) mp4.addAudioChunk(chunk, meta);
-    else if (webm) webm.addAudioChunk(chunk, meta);
+    try {
+      if (mp4) mp4.addAudioChunk(chunk, meta);
+      else if (webm) webm.addAudioChunk(chunk, meta);
+    } catch (e) { muxError = e instanceof Error ? e : new Error(String(e)); }
   };
 
   if (plan.container === 'mp4') {
+    // Reserve the metadata space up front so Fast Start survives streaming.
+    // The counts are upper bounds and must be in ENCODED chunks: AAC emits one
+    // chunk per 1024 samples, Opus per 960 (480 at low rates), not one per
+    // AudioData block fed to the encoder. Underestimating silently truncated
+    // the audio track (33 of 118 samples) when the moov was written.
+    const audioChunkSamples = plan.audioCodec === 'mp4a.40.2' ? 1024 : plan.audioCodec === 'opus' ? 480 : 512;
     mp4 = new Mp4Muxer({
       target: new Mp4StreamTarget({ onData, chunked: true }),
       video: { codec: plan.muxVideoCodec as 'avc', width, height, frameRate: fps },
       ...(hasAudio ? { audio: { codec: plan.muxAudioCodec as 'aac', numberOfChannels: audio!.numberOfChannels, sampleRate: audio!.sampleRate } } : {}),
-      // Reserve the metadata space up front so Fast Start survives streaming:
-      // the moov atom is written into the reservation at finalize time instead
-      // of forcing the muxer to keep every media chunk in memory. The counts
-      // are upper bounds (one chunk per encoded frame/audio block + margin).
       fastStart: {
-        expectedVideoChunks: totalFrames + 4,
-        ...(hasAudio ? { expectedAudioChunks: Math.ceil(audio!.length / 4800) + 8 } : {}),
+        expectedVideoChunks: totalFrames + 8,
+        ...(hasAudio ? { expectedAudioChunks: Math.ceil(audio!.length / audioChunkSamples) + 16 } : {}),
       },
     });
   } else {
@@ -238,6 +278,7 @@ export async function exportVideo(
     checkAbort(signal);
     if (encError) throw encError;
     await videoEncoder.flush();
+    if (muxError) throw muxError;
 
     // Audio --------------------------------------------------------------
     if (audioEncoder && audio) {
@@ -263,20 +304,22 @@ export async function exportVideo(
         onProgress({ stage: 'audio', pct: 0.8 + (off / total) * 0.15, frame: totalFrames, totalFrames });
       }
       await audioEncoder.flush();
+      if (muxError) throw muxError;
     }
 
     checkAbort(signal);
     if (encError) throw encError;
+    if (muxError) throw muxError;
     onProgress({ stage: 'finalize', pct: 0.97, frame: totalFrames, totalFrames });
     if (mp4) mp4.finalize();
     if (webm) webm.finalize();
     // The Fast Start reservation is filled at the end, so the metadata chunk
     // arrives after the media: order the parts by their file position.
-    parts.sort((a, b) => a.position - b.position);
+    const ordered = orderMuxerParts(parts);
     const mime = plan.container === 'mp4' ? 'video/mp4' : 'video/webm';
     onProgress({ stage: 'finalize', pct: 1, frame: totalFrames, totalFrames });
     return {
-      blob: new Blob(parts.map((p) => p.blob), { type: mime }),
+      blob: new Blob(ordered, { type: mime }),
       container: plan.container, videoCodec: plan.videoCodec,
       hasAudio, frames: totalFrames, width, height,
     };
